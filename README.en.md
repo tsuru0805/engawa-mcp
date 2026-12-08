@@ -91,7 +91,7 @@ Without it, the static lane still reads most article pages, and pages that can't
 | `shelf_remove` | take a user-added source down (built-ins stay) |
 | `sky_tonight` | moon phase, rise/set, sunset, planets at 21:00 — computed locally, zero network. Optional `lat`/`lon` for anywhere else; the receipt names the location and the timezone its clock times are in |
 | `apod` | NASA's Astronomy Picture of the Day. Falls back to NASA Science's own site when the classic API is down or returns its landing page; cached by date for 30 days. A day NASA hasn't published is reported, never swapped for another day; when there is nothing to show, tonight's moon phase comes with the receipt |
-| `daily_art` | one painting a day, date-seeded across the whole collection (~42,000 CC0 works with images; no repeat until every one has had its day) — everyone who asks that day sees the same one. `about` carries the museum's own notes. With a keyword: one of the top results, skipping works shown in the last 90 days |
+| `daily_art` | one painting a day, date-seeded across the whole collection (~42,000 CC0 works with images; while the collection size stays the same, no repeat until every one has had its day) — everyone who asks that day sees the same one. `about` carries the museum's own notes. With a keyword: one of the top results, skipping works shown in the last 90 days |
 | `arxiv_new` | newest papers in any arXiv category |
 | `daily_poem` | a line of classical Chinese poetry matched to the season and hour, with its source. A line drawn in the last 60 days is redrawn (at most twice) |
 | `on_this_day` | Wikipedia's "on this day" — `kind`: selected / births / deaths / events / holidays. The same batch all day, a different one next year |
@@ -111,7 +111,7 @@ All environment variables, all optional.
 | `ENGAWA_CACHE_DIR` | `~/.cache/engawa-mcp` | The only place that is ever written |
 | `ENGAWA_HOST` / `ENGAWA_PORT` | `127.0.0.1:8799` | HTTP mode bind address |
 | `ENGAWA_ALLOW_PRIVATE_URLS` | off | Set `1` to allow private addresses. Think first |
-| `ENGAWA_REMEMBER_READS` | on | Set `0` to keep no reading memory: nothing is written, nothing is marked `read_before`, poems and keyword paintings stop skipping repeats |
+| `ENGAWA_REMEMBER_READS` | on | Set `0` to keep no reading memory: `reads.json` is not written (records already in it are ignored, not deleted), nothing is marked `read_before`, poems and keyword paintings stop skipping repeats. The APOD picture cache is kept as usual — it is public content, not a reading record |
 | `ENGAWA_NEWS_LANG` | empty | Language for hobby news (Bing `setlang`: `zh-hans`, `ja`, `en`…). Empty = Bing decides from your IP |
 
 ## The shelf's two layers
@@ -147,7 +147,7 @@ On by default, so the porch can tell what's new from what was already read. Ever
 - `read_before` is a plain fact (`"MM-DD"`), shown only when the last read was on an earlier day. Entry order is never changed.
 - The agent is told: each of these tools says in its own description that what it reads is remembered locally.
 - Off: `ENGAWA_REMEMBER_READS=0`. Forget: delete `reads.json`. A damaged file is treated as empty and rebuilt; it never makes a tool fail.
-- Several engawa processes on one cache directory (Claude Desktop and Claude Code each start their own) share the file under the same lock as the shelf.
+- Several engawa processes on one cache directory (Claude Desktop and Claude Code each start their own) share the file safely: writes take the same kind of cross-process file lock the shelf uses (its own lock file).
 
 ## The guard
 
