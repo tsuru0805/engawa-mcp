@@ -34,7 +34,7 @@
 
 # 技术文档
 
-[English](README.en.md)。MCP server，Python。十五件工具，上游全部免费、免登录、不要 key。除了书架、爱好清单和一张诗词 token，盘上什么都不留。
+[English](README.en.md)。MCP server，Python。十五件工具，上游全部免费、免登录、不要 key。盘上只在一个缓存目录里放：书架、爱好清单、一张诗词 token、NASA 每日天文图 30 天的缓存，以及一份本地阅读记录，用来标出读过的（见[它记下什么](#它记下什么)；一个开关就能关）。
 
 ## 装
 
@@ -83,19 +83,19 @@ playwright install chromium
 
 | 工具 | 干什么 |
 |---|---|
-| `web_read` | 任意 URL → 标题+干净正文+链接。长文用 `offset` 翻页 |
-| `rss_read` | 任意 RSS/Atom → 最新条目。也认书架名：`rss_read("aeon")` |
+| `web_read` | 任意 URL → 标题+干净正文+链接。长文用 `offset` 翻页（正文留 10 分钟，翻页不重抓）。之前某天读过的页面，回执带 `read_before: "MM-DD"` |
+| `rss_read` | 任意 RSS/Atom → 最新条目。也认书架名：`rss_read("aeon")`。用 `web_read` 读过的条目带 `read_before` |
 | `shelf` | 书架目录。内置 24 家，分五个 tag，全部出厂前真抓验过；第六个 tag `hobby` 出厂空着，留给你自己挑的站 |
 | `shelf_add` | 给任意网站地址。自动找 feed，真读一次验过才上架 |
-| `shelf_suggest` | 候选架，另外 21 家验过活的。想加哪家，一句话的事 |
+| `shelf_suggest` | 候选架，另外 16 家验过活的。想加哪家，一句话的事 |
 | `shelf_remove` | 撤下用户层的源。内置的撤不了 |
-| `sky_tonight` | 月相、月升落、日落、21 点的行星。本地算，零网络 |
-| `apod` | NASA 每日天文图 |
-| `daily_art` | 每日一幅画。按日期定种子——同一天谁来问，都是同一幅 |
+| `sky_tonight` | 月相、月升落、日落、21 点的行星。本地算，零网络。可选 `lat`/`lon` 看别处的天；回执写明用的地点，以及时刻按哪个时区 |
+| `apod` | NASA 每日天文图。老接口挂了或回的是栏目首页时，改从 NASA Science 站本身取；按日期缓存 30 天。NASA 还没出的那天如实说没有，不拿别的日子顶替；什么都给不出时，回执附上今晚的月相 |
+| `daily_art` | 每日一幅画。按日期定种子，从整个馆藏里挑（约 4.2 万件带图的 CC0 作品，每一件都轮到之前不重复）——同一天谁来问，都是同一幅。`about` 是博物馆自己写的介绍。带关键词：在前几条结果里挑，跳过 90 天内看过的 |
 | `arxiv_new` | 任意 arXiv 分类的新论文 |
-| `daily_poem` | 一句应景的中文古诗词，带出处全文 |
-| `on_this_day` | Wikipedia 历史上的今天 |
-| `hobby_corner` | 爱好角：用户自己的爱好的最新资讯，每个爱好几条，同一件事合并，网址直接给 `web_read` 读 |
+| `daily_poem` | 一句应景的中文古诗词，带出处全文。60 天内抽到过的句子会重抽（最多两次） |
+| `on_this_day` | Wikipedia 历史上的今天。`kind`：selected（精选）/ births / deaths / events / holidays。同一天同一批，明年同一天换一批 |
+| `hobby_corner` | 爱好角：用户自己的爱好的最新资讯，每个爱好几条，同一件事合并，网址直接给 `web_read` 读；读过的条目带 `read_before` |
 | `hobby_add` | 加一个爱好（任何语言）。真抓一次验过才存，回执里给抓到的样例 |
 | `hobby_remove` | 撤下一个爱好 |
 
@@ -105,12 +105,13 @@ playwright install chromium
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `ENGAWA_LAT` / `ENGAWA_LON` | 格林尼治 | 观测点。记得设成你的，不然月亮升在别人家 |
+| `ENGAWA_LAT` / `ENGAWA_LON` | 格林尼治 | 默认观测点（`sky_tonight` 每次也能传 `lat`/`lon`）。记得设成你的，不然月亮升在别人家 |
 | `ENGAWA_TZ_OFFSET` | 系统时区 | 「今天」按谁的钟算（小时） |
 | `NASA_API_KEY` | `DEMO_KEY` | 限频约 50 次/天，够日用。想要专属的去 api.nasa.gov 免费领 |
 | `ENGAWA_CACHE_DIR` | `~/.cache/engawa-mcp` | 唯一会写盘的地方 |
 | `ENGAWA_HOST` / `ENGAWA_PORT` | `127.0.0.1:8799` | HTTP 模式监听地址 |
 | `ENGAWA_ALLOW_PRIVATE_URLS` | 关 | 设 `1` 放行内网地址。想清楚再开 |
+| `ENGAWA_REMEMBER_READS` | 开 | 设 `0` 不留阅读记录：什么都不写，不标 `read_before`，抽诗和带关键词的画也不再跳过重复 |
 | `ENGAWA_NEWS_LANG` | 空 | 爱好资讯的语言（Bing `setlang`：`zh-hans`、`ja`、`en`……）。空=Bing 按你的 IP 定 |
 
 ## 书架的两层
@@ -131,6 +132,23 @@ playwright install chromium
 
 **中国大陆：** 那边 `www.bing.com` 会被转到 `cn.bing.com`，后者不出新闻 RSS；守卫通道又不走系统代理——梯子只有 TUN/全局模式才有用。`hobby_add` 抓不到就不存，回执里会写明这一条。
 
+## 它记下什么
+
+默认开着，好让檐廊分得清哪些是新的、哪些读过了。全部只在一个本地文件里：缓存目录下的 `reads.json`；不发往任何地方。
+
+| 什么 | 记下 | 用来 |
+|---|---|---|
+| `web_read` 从头读、读成了 | 请求的地址 + 跳转后的最终地址、标题、站点、日期 | `web_read`、`rss_read`、`hobby_corner` 上的 `read_before` |
+| `daily_poem` | 句子、作者、题目、日期 | 60 天内抽到过的就重抽 |
+| `daily_art` | 作品编号、标题、馆藏页、日期 | 带关键词时跳过 90 天内看过的 |
+| `apod` | 图的日期、标题、页面 | —（记一笔看过什么） |
+
+- 最多 2000 条，每条留 180 天，超了先删最旧的。翻页（`offset > 0`）和没读成的不记。
+- `read_before` 只是一个事实（`"MM-DD"`），只在上次读是更早的某天时才出现。条目顺序从不改动。
+- agent 是知道的：这几件工具的说明里各自写着，读过的会在本地记下来。
+- 关掉：`ENGAWA_REMEMBER_READS=0`。忘掉：删 `reads.json`。文件坏了按空处理、下次写入重建，绝不让工具失败。
+- 同一个缓存目录上跑着好几个 engawa 进程时（Claude Desktop 和 Claude Code 各起一个），共用这份文件，和书架用同一把锁。
+
 ## 守卫
 
 替调用方抓 URL 的服务，通常跑在一台挂满免鉴权 loopback 服务的机器上。没有地址闸，「读网页」就兼职「探测内网」。所以：
@@ -148,7 +166,7 @@ playwright install chromium
 
 - **逛 ≠ 搜。** 这里刻意没有搜索工具。搜索是「把答案拿来」，檐廊是「让我看看」。爱好角是订阅，不是搜索框：爱好设一次，之后来看，不是随手临时查。
 - **「每日」的意思是共享。** 同一天全家看到同一幅画。这不是限制，是功能本体。
-- **无状态。** 没有数据库，没有历史，没有会话。写盘只有书架、爱好清单和一张诗词 token。
+- **状态少，且都在本地。** 没有数据库，没有会话，没有账号。写盘只有书架、爱好清单、一张诗词 token、30 天的天文图缓存，和阅读记录——唯一带个人色彩的那份，有上限、能关（见上）。浏览器渲染用一次性上下文：cookie、历史、缓存都不会留过一页。
 
 ## 作者
 

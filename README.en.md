@@ -34,7 +34,7 @@ What you're building is a walkway, not a library. Light. Something the wind can 
 
 # Technical documentation
 
-[中文](https://github.com/tsuru0805/engawa-mcp/blob/main/README.md). An MCP server, Python. Fifteen tools; every upstream free and loginless, no API key needed. Nothing persists on disk beyond the shelf, the hobby list, and one poem-API token.
+[中文](https://github.com/tsuru0805/engawa-mcp/blob/main/README.md). An MCP server, Python. Fifteen tools; every upstream free and loginless, no API key needed. On disk, under one cache directory: the shelf, the hobby list, one poem-API token, a 30-day cache of NASA's picture of the day, and a local reading memory that marks what was read before (see [What it remembers](#what-it-remembers); one switch turns it off).
 
 ## Install
 
@@ -83,19 +83,19 @@ Without it, the static lane still reads most article pages, and pages that can't
 
 | Tool | What it does |
 |---|---|
-| `web_read` | any URL → title + clean text + links; page long reads with `offset` |
-| `rss_read` | any RSS/Atom → latest entries; shelf names work too: `rss_read("aeon")` |
+| `web_read` | any URL → title + clean text + links; page long reads with `offset` (the text is kept 10 minutes, so paging doesn't re-fetch). A page read on an earlier day comes back with `read_before: "MM-DD"` |
+| `rss_read` | any RSS/Atom → latest entries; shelf names work too: `rss_read("aeon")`. Entries already read with `web_read` carry `read_before` |
 | `shelf` | the shelf directory — 24 built-ins across five tags, every one verified before shipping; a sixth tag, `hobby`, ships empty for your own picks |
 | `shelf_add` | give any site address; the feed is discovered and read once before anything is saved |
-| `shelf_suggest` | a second ring of 21 verified sources, each one `shelf_add` away |
+| `shelf_suggest` | a second ring of 16 verified sources, each one `shelf_add` away |
 | `shelf_remove` | take a user-added source down (built-ins stay) |
-| `sky_tonight` | moon phase, rise/set, sunset, planets at 21:00 — computed locally, zero network |
-| `apod` | NASA's Astronomy Picture of the Day |
-| `daily_art` | one painting a day, date-seeded — everyone who asks that day sees the same one |
+| `sky_tonight` | moon phase, rise/set, sunset, planets at 21:00 — computed locally, zero network. Optional `lat`/`lon` for anywhere else; the receipt names the location and the timezone its clock times are in |
+| `apod` | NASA's Astronomy Picture of the Day. Falls back to NASA Science's own site when the classic API is down or returns its landing page; cached by date for 30 days. A day NASA hasn't published is reported, never swapped for another day; when there is nothing to show, tonight's moon phase comes with the receipt |
+| `daily_art` | one painting a day, date-seeded across the whole collection (~42,000 CC0 works with images; no repeat until every one has had its day) — everyone who asks that day sees the same one. `about` carries the museum's own notes. With a keyword: one of the top results, skipping works shown in the last 90 days |
 | `arxiv_new` | newest papers in any arXiv category |
-| `daily_poem` | a line of classical Chinese poetry matched to the season and hour, with its source |
-| `on_this_day` | Wikipedia's "on this day" |
-| `hobby_corner` | news on the user's own hobbies — the latest few items per topic, same-story headlines merged, publisher URLs ready for `web_read` |
+| `daily_poem` | a line of classical Chinese poetry matched to the season and hour, with its source. A line drawn in the last 60 days is redrawn (at most twice) |
+| `on_this_day` | Wikipedia's "on this day" — `kind`: selected / births / deaths / events / holidays. The same batch all day, a different one next year |
+| `hobby_corner` | news on the user's own hobbies — the latest few items per topic, same-story headlines merged, publisher URLs ready for `web_read`; items already read carry `read_before` |
 | `hobby_add` | add a hobby topic (any language); checked with one real fetch, the receipt shows what it found |
 | `hobby_remove` | take a hobby topic down |
 
@@ -105,12 +105,13 @@ All environment variables, all optional.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ENGAWA_LAT` / `ENGAWA_LON` | Greenwich | Observer location. Set yours, or the moon rises over someone else's house |
+| `ENGAWA_LAT` / `ENGAWA_LON` | Greenwich | Default observer location (`sky_tonight` also takes `lat`/`lon` per call). Set yours, or the moon rises over someone else's house |
 | `ENGAWA_TZ_OFFSET` | system timezone | Whose clock "today" runs on (hours) |
 | `NASA_API_KEY` | `DEMO_KEY` | ~50 req/day, enough for daily use; free personal keys at api.nasa.gov |
 | `ENGAWA_CACHE_DIR` | `~/.cache/engawa-mcp` | The only place that is ever written |
 | `ENGAWA_HOST` / `ENGAWA_PORT` | `127.0.0.1:8799` | HTTP mode bind address |
 | `ENGAWA_ALLOW_PRIVATE_URLS` | off | Set `1` to allow private addresses. Think first |
+| `ENGAWA_REMEMBER_READS` | on | Set `0` to keep no reading memory: nothing is written, nothing is marked `read_before`, poems and keyword paintings stop skipping repeats |
 | `ENGAWA_NEWS_LANG` | empty | Language for hobby news (Bing `setlang`: `zh-hans`, `ja`, `en`…). Empty = Bing decides from your IP |
 
 ## The shelf's two layers
@@ -131,6 +132,23 @@ The user names a hobby — `hobby_add("sourdough")`, `hobby_add("大熊猫", exc
 
 **Mainland China:** `www.bing.com` redirects to `cn.bing.com` there, which serves no news RSS, and the guarded lane ignores system proxies — a VPN only helps in TUN/global mode. `hobby_add` refuses to save a topic it cannot fetch and says this in its receipt.
 
+## What it remembers
+
+On by default, so the porch can tell what's new from what was already read. Everything stays in one local file, `reads.json` in the cache directory; nothing is sent anywhere.
+
+| What | Recorded | Used for |
+|---|---|---|
+| `web_read` from the start, successfully | address requested + final address after redirects, title, site, day | `read_before` on `web_read`, `rss_read`, `hobby_corner` |
+| `daily_poem` | the line, author, title, day | redrawing a line seen in the last 60 days |
+| `daily_art` | artwork id, title, museum page, day | keyword search skips works seen in the last 90 days |
+| `apod` | picture date, title, page | — (a record of what was looked at) |
+
+- At most 2000 records, each kept 180 days; the oldest go first. Paging (`offset > 0`) and failed reads are not recorded.
+- `read_before` is a plain fact (`"MM-DD"`), shown only when the last read was on an earlier day. Entry order is never changed.
+- The agent is told: each of these tools says in its own description that what it reads is remembered locally.
+- Off: `ENGAWA_REMEMBER_READS=0`. Forget: delete `reads.json`. A damaged file is treated as empty and rebuilt; it never makes a tool fail.
+- Several engawa processes on one cache directory (Claude Desktop and Claude Code each start their own) share the file under the same lock as the shelf.
+
 ## The guard
 
 A service that fetches caller-supplied URLs usually runs on a machine full of unauthenticated loopback services. Without an address gate, "read the web" moonlights as "probe my intranet". So:
@@ -148,7 +166,7 @@ Failure doesn't play dead. Every tool returns `ok: false` and a plain sentence n
 
 - **Browsing ≠ searching.** There is deliberately no search tool here. Search is "bring me the answer"; the porch is "let me look". The hobby corner is a subscription, not a search box: topics are set once and looked at, not queried on the fly.
 - **"Daily" means shared.** The whole household sees the same painting on the same day. Not a limitation — the feature itself.
-- **Stateless.** No database, no history, no sessions. Disk holds the shelf, the hobby list, and one poem token, nothing else.
+- **Small, local state.** No database, no sessions, no accounts. Disk holds the shelf, the hobby list, one poem token, a 30-day picture cache, and the reading memory — the one personal thing, capped and switchable (see above). Browser renders use a throwaway context: no cookies, history, or cache survive a page.
 
 ## Authors
 

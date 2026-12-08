@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "engawa-mcp"
-version = "0.2.0"
+version = "0.3.0"
 description = "engawa (縁側 / 檐廊): a porch for your agent to sit on — web pages, RSS, a curated feed shelf, tonight's sky, and a few daily delights. All free, loginless upstreams."
 readme = "README.en.md"
 requires-python = ">=3.11"
