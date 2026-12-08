@@ -239,3 +239,44 @@ async def test_dns_pinning_keeps_nondefault_port(monkeypatch):
                                       transport=httpx.MockTransport(handler))
     assert err == ""
     assert seen["host_header"] == "site.example:8080" and seen["port"] == 8080
+
+
+@pytest.mark.parametrize("url,wire", [
+    ("https://www.bücher.de/buch", "www.xn--bcher-kva.de"),
+    ("https://日本語.jp/", "xn--wgv71a119e.jp"),
+    ("http://日本語.jp:8080/x", "xn--wgv71a119e.jp"),
+    ("https://straße.de/", "xn--strae-oqa.de"),   # IDNA 2008, not 2003's strasse.de
+])
+async def test_idn_resolved_and_sent_as_punycode(monkeypatch, url, wire):
+    """An IDN host is resolved, sent in Host and used as SNI in its ASCII
+    form — a Unicode Host header would die with UnicodeEncodeError, and
+    resolving the Unicode name would use IDNA 2003 (a different domain)."""
+    resolved = []
+
+    async def fake_resolve(host):
+        resolved.append(host)
+        return "", ["93.184.216.34"]
+
+    monkeypatch.setattr(net, "_resolve_guard", fake_resolve)
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(host=request.url.host, hdr=request.headers.get("host"),
+                    sni=request.extensions.get("sni_hostname"))
+        return httpx.Response(200, content=b"idn")
+
+    resp, err = await net.guarded_get(url, transport=httpx.MockTransport(handler))
+    port = httpx.URL(url).port
+    assert err == "" and resp.content == b"idn"
+    assert resolved == [wire]
+    assert seen == {"host": "93.184.216.34", "hdr": wire + (f":{port}" if port else ""),
+                    "sni": wire}
+    resolved.clear()
+    assert await net.url_public_ok(url) == "" and resolved == [wire]
+
+
+async def test_unicode_overlong_label_does_not_crash():
+    err = await net.url_public_ok("http://" + "ü" * 300 + ".example/")
+    assert "resolve" in err
+    resp, err = await net.guarded_get("http://" + "ü" * 300 + ".example/")
+    assert resp is None and "resolve" in err

@@ -96,6 +96,19 @@ def _split_scheme_host(url: str) -> tuple[str, str, str]:
     return "", parsed.scheme, host
 
 
+def _wire_host(url: str, host: str) -> str:
+    """The ASCII (punycode) form of the URL's host — what actually goes on the
+    wire, in DNS, the Host header and TLS SNI. httpx encodes IDNs with
+    IDNA 2008 (straße.de -> xn--strae-oqa.de) while a Unicode name handed to
+    getaddrinfo is encoded with IDNA 2003 (-> strasse.de, a different domain),
+    and a Unicode Host header cannot be encoded at all. Falls back to the
+    parsed host when httpx refuses the name (the resolver then reports it)."""
+    try:
+        return httpx.URL(url).raw_host.decode("ascii") or host
+    except (httpx.InvalidURL, ValueError):
+        return host
+
+
 async def url_public_ok(url: str) -> str:
     """Return an error message, or "" if the URL is safe to fetch."""
     err, _scheme, host = _split_scheme_host(url)
@@ -103,7 +116,7 @@ async def url_public_ok(url: str) -> str:
         return err
     if config.ALLOW_PRIVATE_URLS:
         return ""
-    err, _ips = await _resolve_guard(host)
+    err, _ips = await _resolve_guard(_wire_host(url, host))
     return err
 
 
@@ -153,7 +166,8 @@ async def guarded_get(url: str, timeout: float = 15.0, headers: dict | None = No
             orig = httpx.URL(cur)
             targets, hop_headers, extensions = [orig], req_headers, {}
         else:
-            err, ips = await _resolve_guard(host)
+            wire = _wire_host(cur, host)
+            err, ips = await _resolve_guard(wire)
             if err:
                 return None, (err if cur == url else f"after a redirect, {err}")
             orig = httpx.URL(cur)
@@ -162,8 +176,10 @@ async def guarded_get(url: str, timeout: float = 15.0, headers: dict | None = No
             # (Happy Eyeballs, minus the parallelism). All already passed the
             # gate, so falling down the list on a connect error is free.
             targets = [orig.copy_with(host=ip) for ip in ips]
-            hop_headers = _merge_headers(req_headers, {"Host": _authority(host, orig.port)})
-            extensions = {"sni_hostname": host}
+            # Host header and SNI must be ASCII: an IDN (www.bücher.de, 日本語.jp)
+            # goes out in punycode, or the send dies with UnicodeEncodeError.
+            hop_headers = _merge_headers(req_headers, {"Host": _authority(wire, orig.port)})
+            extensions = {"sni_hostname": wire}
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False,
                                      trust_env=False, transport=transport) as client:
             resp = None

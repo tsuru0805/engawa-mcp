@@ -10,6 +10,8 @@ SPA pages report why they came back thin.
 """
 from __future__ import annotations
 
+import asyncio
+import time
 from urllib.parse import urljoin
 
 import httpx
@@ -68,25 +70,47 @@ for (const k of ["RTCPeerConnection", "webkitRTCPeerConnection",
 # is testable with httpx.MockTransport. None in production.
 _TRANSPORT_FOR_TESTS = None
 
+# At most this many Chromium renders at once. Only the browser lane is
+# limited — static fetches are cheap and run freely in parallel.
+DYNAMIC_CONCURRENCY = 2
+# Extracted text is kept this long so paging through a long article with
+# `offset` (or re-reading it within the window) does not re-fetch it.
+PAGE_CACHE_TTL_S = 600.0
+PAGE_CACHE_MAX = 32
 
-async def _fetch_static(url: str) -> tuple[str, str, bool]:
+_dynamic_sem: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+_page_cache: dict[str, tuple[float, dict]] = {}
+
+
+async def _fetch_static(url: str) -> dict:
     """Fetch raw HTML through the guarded, DNS-pinned lane (net.guarded_get):
     every redirect hop is vetted before it is followed. Returns
-    (html, error_note, renderable); empty html = failure, and renderable=False
-    means the browser lane won't help either (a PDF or image is not a page)."""
+    {html, err, renderable, status, final_url}; empty html = failure.
+    renderable=False means the browser lane won't help either: a PDF or image
+    is not a page, and a request guarded_get refused outright (private
+    target, redirect loop, oversize) would be refused the same way there —
+    the browser's own navigation goes through the same guarded_get."""
+    out = {"html": "", "err": "", "renderable": True, "status": None, "final_url": ""}
     try:
         resp, err = await net.guarded_get(url, timeout=20.0,
                                           headers=BROWSER_HEADERS,
                                           max_bytes=PAGE_MAX_BYTES,
                                           transport=_TRANSPORT_FOR_TESTS)
     except httpx.TimeoutException:
-        return "", "static fetch timed out", True
+        out["err"] = "static fetch timed out"
+        return out
     except Exception as e:  # noqa: BLE001
-        return "", f"static fetch failed: {type(e).__name__}", True
+        out["err"] = f"static fetch failed: {type(e).__name__}"
+        return out
     if resp is None:
-        return "", err or "static fetch failed", True
+        out["err"] = err or "static fetch failed"
+        out["renderable"] = False
+        return out
+    out["status"] = resp.status_code
+    out["final_url"] = str(getattr(resp, "logical_url", "") or "")
     if resp.status_code != 200:
-        return "", f"HTTP {resp.status_code}", True
+        out["err"] = f"HTTP {resp.status_code}"
+        return out
     ctype = (resp.headers.get("content-type") or "").lower()
     if ctype and not any(t in ctype for t in ("html", "xml", "text")):
         # Content-type says binary (PDF, image, zip…). The browser lane can't
@@ -95,15 +119,29 @@ async def _fetch_static(url: str) -> tuple[str, str, bool]:
         # application/octet-stream; sniff the first bytes before giving up.
         head = (resp.content or b"")[:512].lstrip().lower()
         if not head.startswith((b"<!doctype", b"<html")):
-            return "", f"not a readable web page (content-type: {ctype.split(';')[0].strip()})", False
-    return resp.text, "", True
+            out["err"] = f"not a readable web page (content-type: {ctype.split(';')[0].strip()})"
+            out["renderable"] = False
+            return out
+    out["html"] = resp.text
+    return out
 
 
-async def _fetch_dynamic(url: str) -> tuple[str, str]:
-    """Render with a headless Chromium (Playwright). Returns (html, error_note).
+def _dyn_sem() -> asyncio.Semaphore:
+    """The render limit, one per event loop (a semaphore cannot cross loops,
+    and tests run each case on a fresh one)."""
+    global _dynamic_sem
+    loop = asyncio.get_running_loop()
+    if _dynamic_sem is None or _dynamic_sem[0] is not loop:
+        _dynamic_sem = (loop, asyncio.Semaphore(DYNAMIC_CONCURRENCY))
+    return _dynamic_sem[1]
+
+
+async def _fetch_dynamic(url: str) -> tuple[str, str, int | None]:
+    """Render with a headless Chromium (Playwright). Returns
+    (html, error_note, HTTP status of the main navigation).
 
     The context is ephemeral — no profile directory, so no cookies, history,
-    or cache survive the call and "stateless" stays literally true.
+    or cache survive the call.
 
     Guard posture in this lane: the browser never touches the network. Every
     request the page makes (navigation, subresources, popups, workers' HTTP)
@@ -124,35 +162,60 @@ async def _fetch_dynamic(url: str) -> tuple[str, str]:
         return "", ("dynamic rendering unavailable — install the optional "
                     "browser lane: pip install 'engawa-mcp[browser] @ "
                     "git+https://github.com/tsuru0805/engawa-mcp' && "
-                    "playwright install chromium")
+                    "playwright install chromium"), None
 
-    # Aggregate page budget. Admission is a reservation taken *before* any
-    # await (handlers share one event loop, so check-and-reserve is atomic):
-    # concurrent handlers cannot all pass a stale check and then each buffer
-    # a full-size response. Unused reservation is refunded after the fetch.
-    budget = {"left": AGGREGATE_MAX_BYTES}
+    # Aggregate page budget (hard cap AGGREGATE_MAX_BYTES). Each request
+    # reserves min(PAGE_MAX_BYTES, what is left) before it fetches and refunds
+    # the unused part afterwards, so concurrent handlers can never each buffer
+    # a full-size response against a stale balance. When the balance cannot
+    # cover a full share while other requests are still in flight, the
+    # request *waits* for their refunds instead of being refused: 64 MB /
+    # 20 MB would otherwise admit only three parallel subresources, and a page
+    # firing a few dozen scripts at once lost most of them (seen live: a
+    # GitHub listing went from 1141 to 43 characters of text). A request is
+    # refused only when the budget is spent and nothing is left to refund —
+    # i.e. the page really did exceed the cap.
+    budget = {"left": AGGREGATE_MAX_BYTES, "inflight": 0}
+    cond = asyncio.Condition()
+
+    async def _reserve() -> int:
+        async with cond:
+            while budget["left"] < PAGE_MAX_BYTES and budget["inflight"] > 0:
+                await cond.wait()
+            reserved = min(PAGE_MAX_BYTES, budget["left"])
+            if reserved <= 0:
+                return 0
+            budget["left"] -= reserved
+            budget["inflight"] += 1
+            return reserved
+
+    async def _settle(reserved: int, used: int) -> None:
+        async with cond:
+            budget["left"] += reserved - used
+            budget["inflight"] -= 1
+            cond.notify_all()
 
     async def _guard_route(route):
         reserved = 0
+        used = 0
         try:
-            if route.request.method != "GET" or budget["left"] <= 0:
+            if route.request.method != "GET":
                 await route.abort()
                 return
-            reserved = min(PAGE_MAX_BYTES, budget["left"])
-            budget["left"] -= reserved
+            reserved = await _reserve()
+            if reserved <= 0:
+                await route.abort()
+                return
             fwd = {k: v for k, v in (route.request.headers or {}).items()
                    if k.lower() not in ("host", "content-length", "cookie")}
-            resp, err = await net.guarded_get(route.request.url, timeout=20.0,
-                                              headers=fwd,
-                                              max_bytes=reserved,
-                                              transport=_TRANSPORT_FOR_TESTS)
+            resp, _err = await net.guarded_get(route.request.url, timeout=20.0,
+                                               headers=fwd,
+                                               max_bytes=reserved,
+                                               transport=_TRANSPORT_FOR_TESTS)
             if resp is None:
-                budget["left"] += reserved  # full refund — nothing was kept
-                reserved = 0
                 await route.abort()
                 return
-            budget["left"] += reserved - len(resp.content)  # refund the unused part
-            reserved = 0
+            used = len(resp.content)
             # set-cookie dropped: fulfill() takes a flat dict, so repeated
             # Set-Cookie fields would merge into one invalid value — and the
             # ephemeral context has no business keeping cookies anyway.
@@ -161,41 +224,44 @@ async def _fetch_dynamic(url: str) -> tuple[str, str]:
                                          if k.lower() != "set-cookie"},
                                 body=resp.content)
         except Exception:  # noqa: BLE001 — guard failure = don't fetch
-            budget["left"] += reserved
             try:
                 await route.abort()
             except Exception:  # noqa: BLE001
                 pass
+        finally:
+            if reserved > 0:
+                await _settle(reserved, used)
 
     async def _ws_block(ws_route):
         # Not calling connect_to_server() leaves the socket mocked — the
         # renderer sees a WebSocket that never reaches any real host.
         return
 
-    try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True, args=CHROMIUM_ARGS)
-            try:
-                ctx = await browser.new_context(
-                    user_agent=BROWSER_HEADERS["User-Agent"],
-                    viewport={"width": 1280, "height": 900},
-                    service_workers="block",
-                )
-                await ctx.add_init_script(WEBRTC_KILL_SCRIPT)
-                await ctx.route("**/*", _guard_route)
-                await ctx.route_web_socket("**/*", _ws_block)
-                page = await ctx.new_page()
-                await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    async with _dyn_sem():
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True, args=CHROMIUM_ARGS)
                 try:
-                    # Give SPA scripts a beat to fill the DOM; not mandatory.
-                    await page.wait_for_load_state("networkidle", timeout=8000)
-                except Exception:  # noqa: BLE001
-                    pass
-                return await page.content(), ""
-            finally:
-                await browser.close()
-    except Exception as e:  # noqa: BLE001
-        return "", f"dynamic render failed: {type(e).__name__}: {str(e)[:120]}"
+                    ctx = await browser.new_context(
+                        user_agent=BROWSER_HEADERS["User-Agent"],
+                        viewport={"width": 1280, "height": 900},
+                        service_workers="block",
+                    )
+                    await ctx.add_init_script(WEBRTC_KILL_SCRIPT)
+                    await ctx.route("**/*", _guard_route)
+                    await ctx.route_web_socket("**/*", _ws_block)
+                    page = await ctx.new_page()
+                    nav = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                    try:
+                        # Give SPA scripts a beat to fill the DOM; not mandatory.
+                        await page.wait_for_load_state("networkidle", timeout=8000)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return await page.content(), "", (nav.status if nav else None)
+                finally:
+                    await browser.close()
+        except Exception as e:  # noqa: BLE001
+            return "", f"dynamic render failed: {type(e).__name__}: {str(e)[:120]}", None
 
 
 def extract(html: str, base_url: str) -> dict:
@@ -238,41 +304,90 @@ def extract(html: str, base_url: str) -> dict:
     return {"title": title, "content": content, "links": links}
 
 
-async def open_page(url: str, offset: int = 0, length: int = 3000) -> dict:
-    """Fetch + extract one page. Static lane first, browser lane as fallback.
+def _cache_get(url: str) -> dict | None:
+    hit = _page_cache.get(url)
+    if not hit:
+        return None
+    ts, page = hit
+    if time.monotonic() - ts > PAGE_CACHE_TTL_S:
+        _page_cache.pop(url, None)
+        return None
+    return page
 
-    Returns {title, content, total_length, links, note}. The URL is assumed
-    to have passed the SSRF guard already (web_read does that).
-    """
-    html, static_err, renderable = await _fetch_static(url)
-    parsed = extract(html, url) if html else None
+
+def _cache_put(url: str, page: dict) -> None:
+    now = time.monotonic()
+    for k in [k for k, (ts, _) in _page_cache.items() if now - ts > PAGE_CACHE_TTL_S]:
+        _page_cache.pop(k, None)
+    while len(_page_cache) >= PAGE_CACHE_MAX:
+        _page_cache.pop(min(_page_cache, key=lambda k: _page_cache[k][0]), None)
+    _page_cache[url] = (now, page)
+
+
+async def _load(url: str) -> dict:
+    """Fetch + extract one whole page (no slicing).
+    Returns {ok, title, content, links, note, final_url}."""
+    st = await _fetch_static(url)
+    # Relative links resolve against the last *hostname* URL of the redirect
+    # chain, not the caller's URL (the browser lane keeps the caller's URL,
+    # see _fetch_dynamic).
+    parsed = extract(st["html"], st["final_url"] or url) if st["html"] else None
+    status = st["status"]
 
     # parsed is None when the static lane produced no HTML. That normally
-    # carries a static_err (a fetch/HTTP/content-type failure); the lone
-    # exception — a 200 with an empty body — falls back to a generic message
-    # below. The browser lane can still rescue a page whose static text was
-    # merely thin; its failure never overwrites the first-hand static reason.
-    needs_dynamic = renderable and (parsed is None
-                                    or len(parsed["content"]) < SPA_CONTENT_THRESHOLD)
+    # carries an err (a fetch/HTTP/content-type failure); the lone exception
+    # — a 200 with an empty body — falls back to a generic message below.
+    # The browser lane can still rescue a page whose static text was merely
+    # thin; its failure never overwrites the first-hand static reason.
+    needs_dynamic = st["renderable"] and (parsed is None
+                                         or len(parsed["content"]) < SPA_CONTENT_THRESHOLD)
     if needs_dynamic:
-        dyn_html, _dyn_err = await _fetch_dynamic(url)
+        dyn_html, _dyn_err, dyn_status = await _fetch_dynamic(url)
         if dyn_html:
             parsed = extract(dyn_html, url)
+            if dyn_status is not None:
+                status = dyn_status
 
     if parsed is None:
-        return {"title": "", "content": "", "total_length": 0, "links": [],
-                "note": static_err or "no readable content at that URL"}
-
-    total = len(parsed["content"])
-    sliced = parsed["content"][offset:offset + length] if length else parsed["content"][offset:]
+        return {"ok": False, "title": "", "content": "", "links": [],
+                "note": st["err"] or "no readable content at that URL",
+                "final_url": st["final_url"]}
 
     # Success receipt: stay quiet unless there's a real signal to flag. The
     # in-progress "trying browser render" chatter never belongs on a success.
     note = ""
-    if total < 100:
+    http_ok = status is None or 200 <= status < 300
+    if not http_ok:
+        # The site answered with an error page (bot wall, 404, 429…): its
+        # text is returned, but this is not a successful read.
+        note = f"HTTP {status} — the site returned an error page; the text is that page's"
+    elif len(parsed["content"]) < 100:
         haystack = (parsed["title"] + parsed["content"]).lower()
         if any(kw in haystack for kw in ("log in", "sign in", "verify")):
             note = "the page may require a login"
+    return {"ok": bool(parsed["content"]) and http_ok,
+            "title": parsed["title"], "content": parsed["content"],
+            "links": parsed["links"], "note": note, "final_url": st["final_url"]}
 
-    return {"title": parsed["title"], "content": sliced,
-            "total_length": total, "links": parsed["links"], "note": note}
+
+async def open_page(url: str, offset: int = 0, length: int = 3000) -> dict:
+    """Fetch + extract one page. Static lane first, browser lane as fallback.
+    A successful extraction is cached for PAGE_CACHE_TTL_S, so paging with
+    `offset` does not re-fetch the article.
+
+    Returns {ok, title, content, total_length, links, note, final_url, cached}.
+    The URL is assumed to have passed the SSRF guard already (web_read does
+    that). final_url = the last hostname URL of the static lane's redirect
+    chain ("" when the static lane got no response).
+    """
+    page = _cache_get(url)
+    cached = page is not None
+    if page is None:
+        page = await _load(url)
+        if page["ok"]:
+            _cache_put(url, page)
+    full = page["content"]
+    return {"ok": page["ok"], "title": page["title"],
+            "content": full[offset:offset + length] if length else full[offset:],
+            "total_length": len(full), "links": list(page["links"]),
+            "note": page["note"], "final_url": page["final_url"], "cached": cached}

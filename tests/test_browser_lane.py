@@ -35,6 +35,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/app.js":
             body = b'document.getElementById("body-text").dataset.js = "ran";'
             ctype = "text/javascript"
+        elif self.path == "/many":
+            # a dozen scripts requested at once, each bumping a counter
+            scripts = "".join(f'<script src="/s{i}.js"></script>' for i in range(12))
+            body = (f"<html><head><title>Many</title></head><body><div id=n></div>{scripts}"
+                    "<script>document.getElementById('n').textContent='N:'+(window.cnt||0)"
+                    "</script></body></html>").encode()
+            ctype = "text/html"
+        elif self.path.startswith("/s") and self.path.endswith(".js"):
+            body = b"window.cnt=(window.cnt||0)+1;/*" + b"x" * 300 + b"*/"
+            ctype = "text/javascript"
         elif self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", "/")
@@ -67,8 +77,8 @@ def local_site(monkeypatch):
 
 @pytest.mark.browser
 async def test_render_and_subresources_intercepted(local_site):
-    html, err = await fetching._fetch_dynamic(local_site + "/")
-    assert err == "" and "porch fixture body text" in html
+    html, err, status = await fetching._fetch_dynamic(local_site + "/")
+    assert err == "" and status == 200 and "porch fixture body text" in html
     # The subresource was requested — through the route bridge, not around it.
     assert "/app.js" in _Handler.hits
     assert 'data-js="ran"' in html
@@ -79,7 +89,7 @@ async def test_websocket_never_reaches_server(local_site):
     """The mocked socket may look open to the page (that is how Playwright's
     WebSocket routing works) — the property that matters is that no upgrade
     request ever reaches the network."""
-    html, err = await fetching._fetch_dynamic(local_site + "/")
+    html, err, _status = await fetching._fetch_dynamic(local_site + "/")
     assert err == ""
     assert all("/ws" not in h for h in _Handler.hits)
 
@@ -90,19 +100,34 @@ async def test_webrtc_and_webtransport_apis_removed(local_site):
     init script), the page must see no RTCPeerConnection and no WebTransport
     at all — no API, no TURN-over-TCP, no STUN. The marker is written
     synchronously, so there is no timing to race."""
-    html, err = await fetching._fetch_dynamic(local_site + "/")
+    html, err, _status = await fetching._fetch_dynamic(local_site + "/")
     assert err == ""
     assert "RTC:undefined WT:undefined" in html
 
 
 @pytest.mark.browser
 async def test_redirect_collapses_but_renders(local_site):
-    html, err = await fetching._fetch_dynamic(local_site + "/redirect")
+    html, err, _status = await fetching._fetch_dynamic(local_site + "/redirect")
     assert err == "" and "porch fixture body text" in html
 
 
 @pytest.mark.browser
 async def test_private_target_blocked_when_guard_on(local_site, monkeypatch):
     monkeypatch.setattr(config, "ALLOW_PRIVATE_URLS", False)
-    html, err = await fetching._fetch_dynamic(local_site + "/")
+    html, err, _status = await fetching._fetch_dynamic(local_site + "/")
     assert html == ""
+
+
+@pytest.mark.browser
+async def test_budget_waits_for_refunds_instead_of_refusing(local_site, monkeypatch):
+    """More parallel subresources than budget/per-response-cap shares: they
+    wait for in-flight refunds rather than being refused en masse (a page
+    firing dozens of scripts used to lose most of them). Only a page that
+    really exceeds the aggregate cap loses requests."""
+    monkeypatch.setattr(fetching, "PAGE_MAX_BYTES", 2000)
+    monkeypatch.setattr(fetching, "AGGREGATE_MAX_BYTES", 8000)   # ~4.6 KB total, 4 shares at once
+    html, err, _status = await fetching._fetch_dynamic(local_site + "/many")
+    assert err == "" and '<div id="n">N:12</div>' in html          # all 12 scripts ran
+    monkeypatch.setattr(fetching, "AGGREGATE_MAX_BYTES", 2000)   # now the page truly exceeds it
+    html, err, _status = await fetching._fetch_dynamic(local_site + "/many")
+    assert '<div id="n">N:12</div>' not in html
