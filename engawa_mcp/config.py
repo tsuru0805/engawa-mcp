@@ -2,9 +2,10 @@
 
 Everything engawa writes to disk lives under CACHE_DIR: a poem-API token, the
 user layer of the feed shelf, the hobby list, a 30-day cache of NASA's
-picture of the day, and — unless ENGAWA_REMEMBER_READS=0 — the reading memory
-(reads.json: what was read, drawn or seen here, so it can be marked as read
-before; see reads.py).
+picture of the day, install_seed (one random number giving this install its
+own daily order; see store.install_seed), and — unless
+ENGAWA_REMEMBER_READS=0 — the reading memory (reads.json: what was read,
+drawn or seen here, so it can be marked as read before; see reads.py).
 """
 from __future__ import annotations
 

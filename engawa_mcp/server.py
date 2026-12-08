@@ -30,7 +30,7 @@ from mcp.server import MCPServer
 
 from . import config, feeds, fetching, hobby, net, reads, shelf, sky
 from .feeds import err as _err
-from .store import CappedStore
+from .store import CappedStore, install_seed
 
 from . import __version__
 
@@ -731,10 +731,12 @@ async def apod(date: str = "") -> dict:
 _CMA_BASE = "https://openaccess-api.clevelandart.org/api/artworks/"
 _CMA_FILTERS = [("cc0", "1"), ("has_image", "1")]
 
-# The piece of the day: index = (day ordinal × P) mod total, P a prime larger
-# than any plausible total. P and total are coprime, so two days d apart get
-# the same index only when total divides d — no repeat for `total` days, over
-# the whole collection (total = the API's info.total for the CC0-with-image
+# The piece of the day: index = (day ordinal × P + seed) mod total, P a prime
+# larger than any plausible total, seed = this install's random seed (so each
+# home has its own order; the same porch sees one painting all day). P and
+# total are coprime, so two days d apart get the same index only when total
+# divides d — while the collection size stays the same, no repeat for `total`
+# days, over the whole collection; the seed only shifts the sequence (total = the API's info.total for the CC0-with-image
 # filter, 41905 on 2026-12-08). The old pick was ordinal mod 90 over the
 # first 900 works: 90 distinct results, then a loop.
 # Verified 2026-12-08: the default order is stable between calls and
@@ -747,10 +749,15 @@ _ART_ABOUT_MAX = 600
 _ART_SEEN_DAYS = 90  # keyword search skips works shown within this window
 
 
-def _art_seq(day: date_cls, total: int) -> int:
-    """Deterministic index from the date — everyone who asks on the same day
-    sees the same painting. That is what makes it 'daily'."""
-    return (day.toordinal() * _ART_PRIME) % total if total > 0 else 0
+def _install_seed() -> int:
+    return install_seed(config.CACHE_DIR)
+
+
+def _art_seq(day: date_cls, total: int, seed: int = 0) -> int:
+    """Deterministic index from the date and this install's seed — on one
+    porch, every ask on the same day gets the same painting (that is what
+    makes it 'daily'); another home has its own order."""
+    return (day.toordinal() * _ART_PRIME + seed) % total if total > 0 else 0
 
 
 def _cma_image_url(art: dict) -> str:
@@ -804,7 +811,8 @@ async def daily_art(keyword: str = "") -> dict:
     collection (no API key needed).
 
     Without a keyword: the piece of the day, drawn from the whole collection
-    (date-seeded, so repeat calls on the same day return the same artwork).
+    (seeded by the date and this install, so repeat calls on the same day
+    return the same artwork; another home has its own order).
     With a keyword: one of the top search results, picked by date and
     skipping works you were shown in the last 90 days (English terms hit
     best — "monet", "cat", "moon"). Artworks you are shown are remembered
@@ -841,13 +849,13 @@ async def daily_art(keyword: str = "") -> dict:
             checked += len(arts)
             fresh = [a for a in arts if _art_key(a) not in seen]
             if fresh:
-                pick = fresh[today.toordinal() % len(fresh)]
+                pick = fresh[(today.toordinal() + _install_seed()) % len(fresh)]
                 break
             if st is None or len(raw) < _ART_KW_POOL:   # memory off / no next page
                 break
         all_seen = pick is None
         if all_seen:
-            pick = first[today.toordinal() % len(first)]
+            pick = first[(today.toordinal() + _install_seed()) % len(first)]
         await _art_seen(pick)
         out = _art_view(pick)
         if all_seen:
@@ -866,7 +874,7 @@ async def daily_art(keyword: str = "") -> dict:
         total = 0
     if total <= 0:
         return _err("no open-access artworks with images found (the API reported no total)")
-    seq = _art_seq(today, total)
+    seq = _art_seq(today, total, _install_seed())
     batch_n = min(_ART_BATCH, total)
     data, gerr = await net.get_json(
         _CMA_BASE, params=base + [("skip", str(seq)), ("limit", str(batch_n))], timeout=20.0)
@@ -1086,20 +1094,23 @@ async def daily_poem() -> dict:
 _OTD_KINDS = ("selected", "births", "deaths", "events", "holidays")
 
 
-def _otd_pick(items: list, n: int, day: date_cls, kind: str, lang: str) -> list:
-    """Seeded by the full date: the same day of the same year gives the same
-    batch, next year's same day gives another (taking the first N would give
-    the same items every year). Picked items keep the API's order."""
+def _otd_pick(items: list, n: int, day: date_cls, kind: str, lang: str,
+              seed: int = 0) -> list:
+    """Seeded by the full date and this install's seed: the same day of the
+    same year gives the same batch on one porch, next year's same day gives
+    another, and another home gets its own batch (taking the first N would
+    give the same items every year, everywhere). Picked items keep the API's
+    order."""
     if len(items) <= n:
         return list(items)
-    rng = random.Random(f"{day.isoformat()}|{kind}|{lang}")
+    rng = random.Random(f"{seed}|{day.isoformat()}|{kind}|{lang}")
     return [items[i] for i in sorted(rng.sample(range(len(items)), n))]
 
 
 @mcp.tool()
 async def on_this_day(lang: str = "en", limit: int = 8, kind: str = "selected") -> dict:
-    """Wikipedia's "on this day". The same date gives the same batch all day
-    (and a different one next year).
+    """Wikipedia's "on this day". On this porch the same date gives the same
+    batch all day (and a different one next year); each home gets its own.
 
     Note: this Wikipedia API serves a subset of languages (en/de/fr/es/pt/ru
     and a few more); unsupported languages 404.
@@ -1128,7 +1139,8 @@ async def on_this_day(lang: str = "en", limit: int = 8, kind: str = "selected") 
             note += " — this language may not support the API; try lang='en'"
         return _err(note, events=[])
     items = [e for e in (data.get(kind) or []) if isinstance(e, dict)]
-    picked = _otd_pick(items, max(1, min(int(limit), 20)), now.date(), kind, lang)
+    picked = _otd_pick(items, max(1, min(int(limit), 20)), now.date(), kind, lang,
+                       _install_seed())
     events = [{"year": e.get("year"), "text": e.get("text", "")} for e in picked]
     return {"ok": True, "date": now.strftime("%m-%d"), "kind": kind, "events": events,
             "note": "" if events else f"no {kind} items for today"}

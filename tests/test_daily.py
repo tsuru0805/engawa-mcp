@@ -54,12 +54,68 @@ def _collection(total, imageless=()):
     return fake_get_json, calls
 
 
+def test_art_seq_install_seed_per_home():
+    """Each home has its own order: same seed + same day = same index,
+    different seeds on one day differ, and every seed still goes 400 days
+    without a repeat."""
+    d0 = date(2026, 12, 8)
+    assert server._art_seq(d0, 41905, 7) == server._art_seq(d0, 41905, 7)
+    assert len({server._art_seq(d0, 41905, s) for s in (0, 1, 2 ** 63 + 5, 123456789)}) == 4
+    for seed in (0, 2 ** 64 - 1):
+        assert len({server._art_seq(d0 + timedelta(days=k), 41905, seed)
+                    for k in range(400)}) == 400
+
+
+async def test_daily_art_differs_between_homes_same_day(monkeypatch):
+    """Constructed case: two seeds, the same day, the same collection -> a
+    different piece of the day, and a different keyword pick."""
+    fake, _ = _collection(1000)
+    monkeypatch.setattr(net, "get_json", fake)
+    monkeypatch.setattr(config, "REMEMBER_READS", False)
+    monkeypatch.setattr(server, "_install_seed", lambda: 0)
+    a = await server.daily_art()
+    monkeypatch.setattr(net, "get_json", _search({0: list(range(10))}))
+    ak = await server.daily_art("moon")
+    monkeypatch.setattr(server, "_install_seed", lambda: 1)
+    bk = await server.daily_art("moon")
+    monkeypatch.setattr(net, "get_json", fake)
+    b = await server.daily_art()
+    assert a["title"] != b["title"] and ak["title"] != bk["title"]
+
+
+def test_install_seed_created_once_reused_and_healed(tmp_cache, caplog):
+    from engawa_mcp import store
+    store._seed_cache.clear()
+    a = store.install_seed(tmp_cache)
+    p = tmp_cache / "install_seed"
+    assert 0 <= a < 2 ** 64 and int(p.read_text()) == a
+    store._seed_cache.clear()
+    assert store.install_seed(tmp_cache) == a                  # read back, not regenerated
+    p.write_bytes(b"\xff not a number")
+    store._seed_cache.clear()
+    b = store.install_seed(tmp_cache)
+    assert int(p.read_text()) == b and "install_seed" in caplog.text
+    store._seed_cache.clear()
+
+
+def test_install_seed_two_processes_agree(tmp_cache):
+    """Two OS processes starting at once on one cache dir settle on one seed."""
+    import subprocess
+    import sys
+    code = ("import sys; from engawa_mcp import store; "
+            "print(store.install_seed(sys.argv[1]))")
+    procs = [subprocess.Popen([sys.executable, "-c", code, str(tmp_cache)],
+                              stdout=subprocess.PIPE, text=True) for _ in range(4)]
+    outs = {p.communicate(timeout=60)[0].strip() for p in procs}
+    assert len(outs) == 1 and outs.pop() == (tmp_cache / "install_seed").read_text().strip()
+
+
 async def test_daily_art_today_uses_total_and_skip(monkeypatch):
     fake, calls = _collection(41905)
     monkeypatch.setattr(net, "get_json", fake)
     out = await server.daily_art()
     today = datetime.now(config.local_tz()).date()
-    seq = server._art_seq(today, 41905)
+    seq = server._art_seq(today, 41905, server._install_seed())
     assert calls[0]["limit"] == "1"                          # probe for the total
     assert calls[1]["skip"] == str(seq) and calls[1]["limit"] == "5"
     assert out["ok"] is True and out["title"] == f"Work {seq}"
@@ -72,7 +128,7 @@ async def test_daily_art_today_uses_total_and_skip(monkeypatch):
 async def test_daily_art_skips_imageless_and_wraps(monkeypatch):
     total = 10
     today = datetime.now(config.local_tz()).date()
-    seq = server._art_seq(today, total)
+    seq = server._art_seq(today, total, server._install_seed())
     # make every work from seq to the end image-less, so the pick must wrap
     fake, calls = _collection(total, imageless=set(range(seq, total)))
     monkeypatch.setattr(net, "get_json", fake)
@@ -135,7 +191,7 @@ async def test_daily_art_keyword_memory_off_picks_by_date(monkeypatch):
     a = await server.daily_art("moon")
     b = await server.daily_art("moon")
     today = datetime.now(config.local_tz()).date()
-    assert a["title"] == b["title"] == f"Work {today.toordinal() % 10}"
+    assert a["title"] == b["title"] == f"Work {(today.toordinal() + server._install_seed()) % 10}"
     assert not (config.CACHE_DIR / "reads.json").exists()
 
 
@@ -416,6 +472,11 @@ def test_otd_pick_seeded_by_year():
     assert a == b and a != c and len(a) == 8
     assert [x["year"] for x in a] == sorted(x["year"] for x in a)   # keeps API order
     assert server._otd_pick(items[:3], 8, date(2026, 12, 8), "selected", "en") == items[:3]
+    d = date(2026, 12, 8)
+    assert (server._otd_pick(items, 8, d, "selected", "en", 1)
+            == server._otd_pick(items, 8, d, "selected", "en", 1))       # same home, same day
+    assert (server._otd_pick(items, 8, d, "selected", "en", 1)
+            != server._otd_pick(items, 8, d, "selected", "en", 2))       # each home its own batch
 
 
 @pytest.mark.parametrize("kind", ["selected", "births", "deaths", "events", "holidays"])

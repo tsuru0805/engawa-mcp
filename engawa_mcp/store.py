@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -175,3 +176,75 @@ class CappedStore:
         """Records written within the last `days` days, newest first."""
         cutoff = self._clock() - timedelta(days=days)
         return [(k, v) for k, v in self._fresh() if _parse_at(v.get(AT)) >= cutoff]
+
+
+# ── the install seed ────────────────────────────────────────────────────
+# One random 64-bit integer per cache directory, mixed into daily_art and
+# on_this_day so each home gets its own order: the same porch sees the same
+# painting all day, but two homes don't see the same one. It is only a random
+# number — no identity of any kind. Created on first use; an unreadable or
+# damaged file is replaced (with a warning). Creation happens under the same
+# kind of cross-process file lock as every other write, so two engawa
+# processes starting at once settle on one value.
+
+_seed_lock = threading.Lock()
+_seed_cache: dict[str, int] = {}
+
+
+def _read_seed(p: Path) -> int | None:
+    """The stored seed; None if absent. A bad file logs and reads as None."""
+    try:
+        seed = int(p.read_text(encoding="utf-8").strip())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:   # ValueError covers UnicodeDecodeError and non-integers
+        log.warning("install_seed unreadable, generating a new one: %s (%s)", p, type(e).__name__)
+        return None
+    if not 0 <= seed < 2 ** 64:
+        log.warning("install_seed out of range, generating a new one: %s", p)
+        return None
+    return seed
+
+
+def install_seed(cache_dir: Path) -> int:
+    """This install's seed (cached per process)."""
+    p = Path(cache_dir) / "install_seed"
+    with _seed_lock:
+        if str(p) in _seed_cache:
+            return _seed_cache[str(p)]
+        seed = _read_seed(p)
+        if seed is None:
+            seed = _create_seed(p)
+        _seed_cache[str(p)] = seed
+        return seed
+
+
+def _create_seed(p: Path) -> int:
+    fh = None
+    try:
+        lock = p.parent / ".install_seed.lock"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(lock, "a+b")
+        deadline = time.monotonic() + LOCK_WAIT_S
+        while not shelf._try_flock(fh):
+            if time.monotonic() >= deadline:
+                raise shelf.WriteBlocked("install_seed lock busy")
+            time.sleep(0.01)
+        try:
+            if p.exists():                  # another process may have just written it
+                existing = _read_seed(p)
+                if existing is not None:
+                    return existing
+            seed = secrets.randbits(64)
+            shelf.atomic_write_json(p, seed)
+            return seed
+        finally:
+            shelf._unflock(fh)
+    except (OSError, shelf.WriteBlocked) as e:
+        seed = secrets.randbits(64)
+        log.warning("install_seed not saved (%s); using a per-process seed for now",
+                    type(e).__name__)
+        return seed
+    finally:
+        if fh is not None:
+            fh.close()

@@ -34,7 +34,7 @@ What you're building is a walkway, not a library. Light. Something the wind can 
 
 # Technical documentation
 
-[中文](https://github.com/tsuru0805/engawa-mcp/blob/main/README.md). An MCP server, Python. Fifteen tools; every upstream free and loginless, no API key needed. On disk, under one cache directory: the shelf, the hobby list, one poem-API token, a 30-day cache of NASA's picture of the day, and a local reading memory that marks what was read before (see [What it remembers](#what-it-remembers); one switch turns it off).
+[中文](https://github.com/tsuru0805/engawa-mcp/blob/main/README.md). An MCP server, Python. Fifteen tools; every upstream free and loginless, no API key needed. On disk, under one cache directory: the shelf, the hobby list, one poem-API token, a 30-day cache of NASA's picture of the day, an `install_seed` (one random number that gives this install its own daily order), and a local reading memory that marks what was read before (see [What it remembers](#what-it-remembers); one switch turns it off).
 
 ## Install
 
@@ -79,6 +79,24 @@ playwright install chromium
 
 Without it, the static lane still reads most article pages, and pages that can't be read say plainly why.
 
+## Upgrade
+
+```bash
+pip install --upgrade git+https://github.com/tsuru0805/engawa-mcp
+```
+
+If you installed the optional browser lane, upgrade with it:
+
+```bash
+pip install --upgrade "engawa-mcp[browser] @ git+https://github.com/tsuru0805/engawa-mcp"
+```
+
+Then restart the client so it starts the new server: in Claude Code, open a new session; quit Claude Desktop completely and open it again. Confirm with:
+
+```bash
+engawa-mcp --check
+```
+
 ## The fifteen tools
 
 | Tool | What it does |
@@ -91,10 +109,10 @@ Without it, the static lane still reads most article pages, and pages that can't
 | `shelf_remove` | take a user-added source down (built-ins stay) |
 | `sky_tonight` | moon phase, rise/set, sunset, planets at 21:00 — computed locally, zero network. Optional `lat`/`lon` for anywhere else; the receipt names the location and the timezone its clock times are in |
 | `apod` | NASA's Astronomy Picture of the Day. Falls back to NASA Science's own site when the classic API is down or returns its landing page; cached by date for 30 days. A day NASA hasn't published is reported, never swapped for another day; when there is nothing to show, tonight's moon phase comes with the receipt |
-| `daily_art` | one painting a day, date-seeded across the whole collection (~42,000 CC0 works with images; while the collection size stays the same, no repeat until every one has had its day) — everyone who asks that day sees the same one. `about` carries the museum's own notes. With a keyword: one of the top results, skipping works shown in the last 90 days |
+| `daily_art` | one painting a day, date-seeded across the whole collection (~42,000 CC0 works with images; while the collection size stays the same, no repeat until every one has had its day) — on the same day, the same porch shows the same one; every home has its own order. `about` carries the museum's own notes. With a keyword: one of the top results, skipping works shown in the last 90 days |
 | `arxiv_new` | newest papers in any arXiv category |
 | `daily_poem` | a line of classical Chinese poetry matched to the season and hour, with its source. A line drawn in the last 60 days is redrawn (at most twice) |
-| `on_this_day` | Wikipedia's "on this day" — `kind`: selected / births / deaths / events / holidays. The same batch all day, a different one next year |
+| `on_this_day` | Wikipedia's "on this day" — `kind`: selected / births / deaths / events / holidays. On the same day, the same porch gets the same batch (a different one next year); every home has its own |
 | `hobby_corner` | news on the user's own hobbies — the latest few items per topic, same-story headlines merged, publisher URLs ready for `web_read`; items already read carry `read_before` |
 | `hobby_add` | add a hobby topic (any language); checked with one real fetch, the receipt shows what it found |
 | `hobby_remove` | take a hobby topic down |
@@ -165,8 +183,8 @@ Failure doesn't play dead. Every tool returns `ok: false` and a plain sentence n
 ## A few design notes
 
 - **Browsing ≠ searching.** There is deliberately no search tool here. Search is "bring me the answer"; the porch is "let me look". The hobby corner is a subscription, not a search box: topics are set once and looked at, not queried on the fly.
-- **"Daily" means shared.** The whole household sees the same painting on the same day. Not a limitation — the feature itself.
-- **Small, local state.** No database, no sessions, no accounts. Disk holds the shelf, the hobby list, one poem token, a 30-day picture cache, and the reading memory — the one personal thing, capped and switchable (see above). Browser renders use a throwaway context: no cookies, history, or cache survive a page.
+- **"Daily" means shared, at home.** Everyone on one porch sees the same painting on the same day — not a limitation, the feature itself. Another home's porch has its own order, so yours stays yours.
+- **Small, local state.** No database, no sessions, no accounts. Disk holds the shelf, the hobby list, one poem token, a 30-day picture cache, `install_seed` (a random number used only to give each home its own order of daily paintings and on-this-day items; it identifies no one), and the reading memory — the one personal thing, capped and switchable (see above). Browser renders use a throwaway context: no cookies, history, or cache survive a page.
 
 ## Authors
 
