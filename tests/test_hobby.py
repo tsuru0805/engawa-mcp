@@ -173,10 +173,10 @@ async def test_add_with_no_news_is_kept_and_says_so(monkeypatch):
 async def test_add_same_topic_updates_in_place(tmp_cache, monkeypatch):
     monkeypatch.setattr(feeds, "read_feed", fake_feeds({"bing.com": PANDA}))
     await server.hobby_add("Sourdough")
-    first = json.loads((tmp_cache / "hobbies.json").read_text())["topics"][0]["added"]
+    first = json.loads((tmp_cache / "hobbies.json").read_text(encoding="utf-8"))["topics"][0]["added"]
     out = await server.hobby_add("sourdough", exclude="bagel")
     assert out["note"] == "updated" and out["topics"] == ["sourdough"]
-    rec = json.loads((tmp_cache / "hobbies.json").read_text())["topics"][0]
+    rec = json.loads((tmp_cache / "hobbies.json").read_text(encoding="utf-8"))["topics"][0]
     assert rec["exclude"] == ["bagel"] and rec["added"] == first
 
 

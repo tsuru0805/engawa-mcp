@@ -964,7 +964,7 @@ async def _poem_token(client: httpx.AsyncClient) -> tuple[str, str]:
     async with _poem_token_lock:
         p = _poem_token_path()
         try:
-            cached = json.loads(p.read_text())
+            cached = json.loads(p.read_text(encoding="utf-8"))
             if cached.get("token"):
                 return cached["token"], ""
         except (OSError, ValueError, AttributeError):
@@ -979,7 +979,7 @@ async def _poem_token(client: httpx.AsyncClient) -> tuple[str, str]:
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
             tmp = p.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"token": token}))
+            tmp.write_text(json.dumps({"token": token}), encoding="utf-8")
             os.replace(tmp, p)  # atomic; no half-written files
         except OSError as e:
             log.warning("poem token cache write failed (will re-fetch next time): %s", e)
@@ -992,7 +992,7 @@ async def _poem_drop_token(token: str) -> None:
     async with _poem_token_lock:
         p = _poem_token_path()
         try:
-            if json.loads(p.read_text()).get("token") == token:
+            if json.loads(p.read_text(encoding="utf-8")).get("token") == token:
                 p.unlink()
         except (OSError, ValueError, AttributeError) as e:
             log.info("poem token cache not dropped: %s", type(e).__name__)

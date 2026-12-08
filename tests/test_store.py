@@ -32,7 +32,7 @@ def test_max_items_drops_oldest(tmp_path):
         clk.now += timedelta(minutes=1)
         st.put(f"k{i}", {"i": i})
     assert [k for k, _ in st.items()] == ["k4", "k3", "k2"]
-    assert len(json.loads((tmp_path / "s.json").read_text())) == 3
+    assert len(json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))) == 3
 
 
 def test_expired_records_not_read_and_pruned_on_write(tmp_path):
@@ -42,7 +42,7 @@ def test_expired_records_not_read_and_pruned_on_write(tmp_path):
     clk.now += timedelta(days=31)
     assert st.get("old") is None and st.items() == []
     st.put("new", {})
-    assert set(json.loads((tmp_path / "s.json").read_text())) == {"new"}
+    assert set(json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))) == {"new"}
 
 
 def test_recent_window(tmp_path):

@@ -69,7 +69,7 @@ async def test_web_read_marks_on_a_later_day_not_the_same_day(monkeypatch, day):
     fetching._page_cache.clear()
     out = await server.web_read("http://93.184.216.34/a")
     assert out["read_before"] == "12-01"
-    rec = json.loads((config.CACHE_DIR / "reads.json").read_text())
+    rec = json.loads((config.CACHE_DIR / "reads.json").read_text(encoding="utf-8"))
     (key, val), = rec.items()
     assert key == "article:http://93.184.216.34/a"
     assert val["kind"] == "article" and val["title"] == "A Long Read"
@@ -80,7 +80,7 @@ async def test_redirected_read_records_both_addresses(monkeypatch, day):
     _site(monkeypatch, {"/old": (301, {"location": "/new/"}, ""), "/new/": (200, HTML, ARTICLE)})
     out = await server.web_read("http://93.184.216.34/old?utm_medium=rss")
     assert out["ok"] is True
-    keys = set(json.loads((config.CACHE_DIR / "reads.json").read_text()))
+    keys = set(json.loads((config.CACHE_DIR / "reads.json").read_text(encoding="utf-8")))
     assert keys == {"article:http://93.184.216.34/old", "article:http://93.184.216.34/new"}
     day["d"] = date(2026, 12, 2)
     # a feed whose entry links to either address sees the mark
@@ -137,7 +137,7 @@ async def test_corrupt_memory_never_breaks_tools(monkeypatch, day):
     out = await server.web_read("http://93.184.216.34/a")
     assert out["ok"] is True and "read_before" not in out
     assert "article:http://93.184.216.34/a" in json.loads(
-        (config.CACHE_DIR / "reads.json").read_text())        # rebuilt by the write
+        (config.CACHE_DIR / "reads.json").read_text(encoding="utf-8"))        # rebuilt by the write
 
 
 async def test_hobby_corner_items_marked(monkeypatch, day):

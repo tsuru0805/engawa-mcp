@@ -18,7 +18,7 @@ def tmp_cache(tmp_path, monkeypatch):
 
 def _reads_file(tmp_cache):
     p = tmp_cache / "reads.json"
-    return json.loads(p.read_text()) if p.exists() else {}
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
 
 
 # ── daily_art ───────────────────────────────────────────────────────────
@@ -88,13 +88,13 @@ def test_install_seed_created_once_reused_and_healed(tmp_cache, caplog):
     store._seed_cache.clear()
     a = store.install_seed(tmp_cache)
     p = tmp_cache / "install_seed"
-    assert 0 <= a < 2 ** 64 and int(p.read_text()) == a
+    assert 0 <= a < 2 ** 64 and int(p.read_text(encoding="utf-8")) == a
     store._seed_cache.clear()
     assert store.install_seed(tmp_cache) == a                  # read back, not regenerated
     p.write_bytes(b"\xff not a number")
     store._seed_cache.clear()
     b = store.install_seed(tmp_cache)
-    assert int(p.read_text()) == b and "install_seed" in caplog.text
+    assert int(p.read_text(encoding="utf-8")) == b and "install_seed" in caplog.text
     store._seed_cache.clear()
 
 
@@ -142,7 +142,7 @@ def test_install_seed_two_processes_agree(tmp_cache):
     procs = [subprocess.Popen([sys.executable, "-c", code, str(tmp_cache)],
                               stdout=subprocess.PIPE, text=True) for _ in range(4)]
     outs = {p.communicate(timeout=60)[0].strip() for p in procs}
-    assert len(outs) == 1 and outs.pop() == (tmp_cache / "install_seed").read_text().strip()
+    assert len(outs) == 1 and outs.pop() == (tmp_cache / "install_seed").read_text(encoding="utf-8").strip()
 
 
 async def test_daily_art_today_uses_total_and_skip(monkeypatch):
@@ -354,7 +354,7 @@ async def test_apod_old_503_falls_to_new_source_and_caches(monkeypatch):
     monkeypatch.setattr(server, "_apod_http", fake)
     out = await server.apod("2026-12-07")
     assert out["ok"] and out["source"] == "science.nasa.gov" and out["title"] == "Deep Andromeda"
-    cache = json.loads((config.CACHE_DIR / "apod_cache.json").read_text())
+    cache = json.loads((config.CACHE_DIR / "apod_cache.json").read_text(encoding="utf-8"))
     assert "2026-12-07" in cache
     n = len(calls)
     again = await server.apod("2026-12-07")                  # served from the cache
@@ -459,7 +459,7 @@ async def test_poem_token_self_heal(monkeypatch):
     out = await server.daily_poem()
     assert out["ok"] is True and out["sentence"] == "床前明月光"
     assert state["seen_tokens"] == ["t1", "t2"]                # dropped t1, fetched t2
-    cached = json.loads((config.CACHE_DIR / "jinrishici_token.json").read_text())
+    cached = json.loads((config.CACHE_DIR / "jinrishici_token.json").read_text(encoding="utf-8"))
     assert cached["token"] == "t2"
 
 
