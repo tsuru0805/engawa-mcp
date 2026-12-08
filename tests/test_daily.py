@@ -98,6 +98,41 @@ def test_install_seed_created_once_reused_and_healed(tmp_cache, caplog):
     store._seed_cache.clear()
 
 
+def test_install_seed_lock_timeout_reads_file_then_falls_back(tmp_cache, monkeypatch, caplog):
+    """Lock held past the wait: use the seed the holder has written if it is
+    there; only otherwise a temporary per-process seed (warned, not cached
+    as final, stable until the disk has one)."""
+    from engawa_mcp import store
+    monkeypatch.setattr(store, "LOCK_WAIT_S", 0.05)
+    monkeypatch.setattr(store.shelf, "_try_flock", lambda fh: False)
+    store._seed_cache.clear()
+    store._temp_seed.clear()
+    p = tmp_cache / "install_seed"
+    calls = {"n": 0}
+    real_read = store._read_seed
+
+    def read_seed_lands_late(path):
+        # first read (before taking the lock) finds nothing; the holder writes
+        # its seed while we wait; the read after the timeout finds it
+        calls["n"] += 1
+        if calls["n"] == 2:
+            path.write_text("424242")
+        return real_read(path)
+    monkeypatch.setattr(store, "_read_seed", read_seed_lands_late)
+    assert store.install_seed(tmp_cache) == 424242
+    monkeypatch.setattr(store, "_read_seed", real_read)
+
+    store._seed_cache.clear()
+    p.unlink()
+    t1 = store.install_seed(tmp_cache)
+    t2 = store.install_seed(tmp_cache)
+    assert t1 == t2 and not p.exists() and "temporary" in caplog.text
+    p.write_text("7")                                   # the holder finally saved one
+    assert store.install_seed(tmp_cache) == 7
+    store._seed_cache.clear()
+    store._temp_seed.clear()
+
+
 def test_install_seed_two_processes_agree(tmp_cache):
     """Two OS processes starting at once on one cache dir settle on one seed."""
     import subprocess

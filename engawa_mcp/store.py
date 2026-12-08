@@ -189,6 +189,7 @@ class CappedStore:
 
 _seed_lock = threading.Lock()
 _seed_cache: dict[str, int] = {}
+_temp_seed: dict[str, int] = {}   # used only while no seed could be saved
 
 
 def _read_seed(p: Path) -> int | None:
@@ -213,13 +214,19 @@ def install_seed(cache_dir: Path) -> int:
         if str(p) in _seed_cache:
             return _seed_cache[str(p)]
         seed = _read_seed(p)
+        saved = seed is not None
         if seed is None:
-            seed = _create_seed(p)
-        _seed_cache[str(p)] = seed
+            seed, saved = _create_seed(p)
+        if saved:
+            _seed_cache[str(p)] = seed
+            _temp_seed.pop(str(p), None)
+        else:       # not cached as final: the next call tries the disk again,
+            seed = _temp_seed.setdefault(str(p), seed)   # meanwhile stay consistent
         return seed
 
 
-def _create_seed(p: Path) -> int:
+def _create_seed(p: Path) -> tuple[int, bool]:
+    """(seed, saved). saved=False = a temporary per-process seed (not on disk)."""
     fh = None
     try:
         lock = p.parent / ".install_seed.lock"
@@ -228,23 +235,28 @@ def _create_seed(p: Path) -> int:
         deadline = time.monotonic() + LOCK_WAIT_S
         while not shelf._try_flock(fh):
             if time.monotonic() >= deadline:
+                # The holder is most likely another process creating the seed
+                # right now: use its value if it has landed.
+                existing = _read_seed(p)
+                if existing is not None:
+                    return existing, True
                 raise shelf.WriteBlocked("install_seed lock busy")
             time.sleep(0.01)
         try:
             if p.exists():                  # another process may have just written it
                 existing = _read_seed(p)
                 if existing is not None:
-                    return existing
+                    return existing, True
             seed = secrets.randbits(64)
             shelf.atomic_write_json(p, seed)
-            return seed
+            return seed, True
         finally:
             shelf._unflock(fh)
     except (OSError, shelf.WriteBlocked) as e:
         seed = secrets.randbits(64)
-        log.warning("install_seed not saved (%s); using a per-process seed for now",
-                    type(e).__name__)
-        return seed
+        log.warning("install_seed not saved (%s); using a temporary per-process seed "
+                    "for now", type(e).__name__)
+        return seed, False
     finally:
         if fh is not None:
             fh.close()

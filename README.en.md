@@ -183,7 +183,7 @@ Failure doesn't play dead. Every tool returns `ok: false` and a plain sentence n
 ## A few design notes
 
 - **Browsing ≠ searching.** There is deliberately no search tool here. Search is "bring me the answer"; the porch is "let me look". The hobby corner is a subscription, not a search box: topics are set once and looked at, not queried on the fly.
-- **"Daily" means shared, at home.** Everyone on one porch sees the same painting on the same day — not a limitation, the feature itself. Another home's porch has its own order, so yours stays yours.
+- **"Daily" means shared, at home.** Everyone on one porch sees the same painting on the same day — not a limitation, the feature itself. Each home's porch has its own order (two homes landing on the same painting on the same day is about a one-in-forty-thousand chance; on a day with no more on-this-day items than `limit`, everyone gets the same batch).
 - **Small, local state.** No database, no sessions, no accounts. Disk holds the shelf, the hobby list, one poem token, a 30-day picture cache, `install_seed` (a random number used only to give each home its own order of daily paintings and on-this-day items; it identifies no one), and the reading memory — the one personal thing, capped and switchable (see above). Browser renders use a throwaway context: no cookies, history, or cache survive a page.
 
 ## Authors
