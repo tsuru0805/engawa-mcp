@@ -155,3 +155,47 @@ async def test_hobby_corner_items_marked(monkeypatch, day):
     out = await server.hobby_corner()
     items = out["hobbies"][0]["items"]
     assert [i.get("read_before") for i in items] == ["12-01", None]
+
+
+async def test_memory_off_hides_existing_records_everywhere(monkeypatch, day):
+    """Records written while on are not used once the switch is off: no
+    read_before on web_read, rss_read or hobby_corner, and nothing new."""
+    _site(monkeypatch, {"/a": (200, HTML, ARTICLE)})
+    await server.web_read("http://93.184.216.34/a")
+    before = (config.CACHE_DIR / "reads.json").read_bytes()
+    monkeypatch.setattr(config, "REMEMBER_READS", False)
+    day["d"] = date(2026, 12, 9)
+    fetching._page_cache.clear()
+    out = await server.web_read("http://93.184.216.34/a")
+    assert out["ok"] is True and "read_before" not in out
+
+    rss = (b'<?xml version="1.0"?><rss version="2.0"><channel><title>F</title>'
+           b"<item><title>read</title><link>http://93.184.216.34/a</link></item>"
+           b"</channel></rss>")
+
+    class R:
+        status_code, content, headers = 200, rss, {}
+
+    async def fake_get(url, **kw):
+        return R(), ""
+    monkeypatch.setattr(net, "guarded_get", fake_get)
+    out = await server.rss_read("http://93.184.216.34/feed")
+    assert out["ok"] and "read_before" not in out["entries"][0]
+
+    async def fake_read_feed(url, limit=10):
+        return {"ok": True, "note": "", "feed_title": "t", "entries": [
+            {"title": "Bread story", "link": "http://93.184.216.34/a",
+             "published": "Wed, 02 Dec 2026 08:00:00 GMT", "summary": ""}]}
+    monkeypatch.setattr(feeds, "read_feed", fake_read_feed)
+    await server.hobby_add("bread")
+    out = await server.hobby_corner()
+    assert "read_before" not in out["hobbies"][0]["items"][0]
+    assert (config.CACHE_DIR / "reads.json").read_bytes() == before   # untouched
+
+
+@pytest.mark.parametrize("raw,on", [
+    (None, True), ("", True), ("1", True), ("yes", True), ("on", True),
+    ("0", False), ("false", False), ("FALSE", False), (" no ", False), ("Off", False),
+])
+def test_remember_reads_env_parsing(raw, on):
+    assert config.remember_reads_from_env(raw) is on

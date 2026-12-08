@@ -21,6 +21,7 @@ record", never surfaced as a tool failure.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date as date_cls
 from datetime import datetime
@@ -139,12 +140,26 @@ def record_article(st: CappedStore | None, url: str, final_url: str, title: str)
         put(st, k, value)
 
 
-def recent_of_kind(st: CappedStore | None, kind: str, days: int) -> list[dict]:
-    """Records of one kind written within `days` days, newest first."""
+def recent_keys(st: CappedStore | None, prefix: str, days: int) -> set[str]:
+    """Keys under `prefix` (e.g. "art:") written within `days` days, prefix
+    stripped — the identity is the key itself, not a field of the value."""
     if st is None:
-        return []
+        return set()
     try:
-        return [v for _k, v in st.recent(days) if v.get("kind") == kind]
+        return {k[len(prefix):] for k, _v in st.recent(days) if k.startswith(prefix)}
     except Exception as e:  # noqa: BLE001
         log.warning("reading memory unreadable (treated as empty): %s", type(e).__name__)
-        return []
+        return set()
+
+
+# Async tools call these: a write may wait (briefly) for another process's
+# file lock, which must not block the event loop.
+
+async def aput(st: CappedStore | None, key: str, value: dict) -> None:
+    if st is not None and key:
+        await asyncio.to_thread(put, st, key, value)
+
+
+async def arecord_article(st: CappedStore | None, url: str, final_url: str, title: str) -> None:
+    if st is not None:
+        await asyncio.to_thread(record_article, st, url, final_url, title)

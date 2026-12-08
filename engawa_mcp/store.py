@@ -9,8 +9,9 @@ Rules:
 - Capped: past max_items, or older than max_age_days, the oldest records are
   dropped on every write; expired records are never returned by reads.
 - Writes are atomic (unique temp file + rename) and serialized across
-  processes with the same advisory file lock the shelf uses — Claude Desktop
-  and Claude Code may each run their own stdio server on one cache dir.
+  processes with the same kind of advisory file lock the shelf uses (its own
+  lock file, .<stem>.lock next to the store) — Claude Desktop and Claude Code
+  may each run their own stdio server on one cache dir.
 - Never fatal. A missing, unreadable, corrupt (including bytes that are not
   UTF-8) or wrongly shaped file reads as empty and is rebuilt by the next
   write; a write that fails is logged and dropped. These are side records —

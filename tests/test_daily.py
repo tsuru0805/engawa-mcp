@@ -185,6 +185,78 @@ def test_apod_parse_post_shapes():
     assert server._apod_parse_post(bad) is None
 
 
+_HERO = '<p class="p-md margin-0 media-detail-hero__description">'
+
+
+def _with_expl(paragraph: str, after: str = "") -> dict:
+    """A post whose explanation paragraph has the real page structure."""
+    post = _wp_post(date(2026, 12, 7))
+    head = post["content"]["rendered"].split("<p><strong>Explanation")[0]
+    post["content"]["rendered"] = head + _HERO + paragraph + "</p>" + after + "</div>"
+    return post
+
+
+@pytest.mark.parametrize("paragraph,after,want_end", [
+    # the endings of three real pages, 2026-12-08 (offline fixtures of the
+    # science.nasa.gov image-article structure)
+    ('<strong>Explanation:</strong> Some of the lighter clouds around the disk, though, likely '
+     'result from stars <a href="x">actually associated</a> with Andromeda.<br/><br/>'
+     '<strong>Tomorrow’s Picture:</strong> Roman Sees<br/><br/> ',
+     '<p>Date December 7, 2026</p><p>Credit Image Credit: Kayali</p>',
+     "stars actually associated with Andromeda."),
+    ('<strong>Explanation:</strong> How do stars form? To help, <a href="x">NASA</a>‘s new '
+     'telescope will discover multitudes of <a href="y">universe</a>-calibrating '
+     '<a href="z">supernovas</a>.<br/><br/><strong>Tomorrow:</strong> Gaia planets\t\t',
+     "", "multitudes of universe-calibrating supernovas."),
+    ('<strong>Explanation:</strong> colorful <a href="a">nights</a> <a href="b">of</a> '
+     '<a href="c">auroras</a> over Earth are likely to increase.<br/><br/> Follow APOD: '
+     '<a href="d">Through the Free NASA App</a> <br/> ',
+     '<p>Date March 14, 2015</p><p>Credit Image Credit: NASA, Bill Ingalls</p>',
+     "colorful nights of auroras over Earth are likely to increase."),
+])
+def test_apod_explanation_cut_by_page_structure(paragraph, after, want_end):
+    """The explanation is the <p> holding the Explanation <strong>, up to the
+    next <strong> starting with Tomorrow; the date/credit paragraphs never
+    get in; inline tags add no spaces ("NASA‘s", "universe-calibrating")."""
+    rec = server._apod_parse_post(_with_expl(paragraph, after))
+    assert rec is not None and rec["explanation"].endswith(want_end), rec
+    for junk in ("Tomorrow", "Roman Sees", "Gaia", "Date", "Credit", "Follow APOD",
+                 " ‘s", " -calibrating", " ."):
+        assert junk not in rec["explanation"]
+    if "NASA</a>‘s" in paragraph:
+        assert "NASA‘s new telescope" in rec["explanation"]
+
+
+@pytest.mark.parametrize("body,must_keep", [
+    ("The rover sent an update. Its launch date December 25, 2021 was a holiday.",
+     "launch date December 25, 2021 was a holiday."),
+    ("Look east before dawn tomorrow: Venus and Jupiter rise together.",
+     "tomorrow: Venus and Jupiter rise together."),
+    ("Data credit & copyright belong to the survey team, who share it freely.",
+     "credit & copyright belong to the survey team, who share it freely."),
+])
+def test_apod_explanation_prose_not_cut(body, must_keep):
+    """Review counterexamples: prose with a lowercase date / "tomorrow:" /
+    "credit & copyright" is never cut — on the structure path and on the
+    plain-text fallback alike."""
+    rec = server._apod_parse_post(_with_expl(
+        f"<strong>Explanation:</strong> {body}<br/><strong>Tomorrow:</strong> More"))
+    assert rec["explanation"] == body
+    post = _wp_post(date(2026, 12, 7))
+    head = post["content"]["rendered"].split("<p><strong>Explanation")[0]
+    post["content"]["rendered"] = (head + f"<div>Explanation: {body}</div>"
+                                   "<div>Tomorrow: More</div></div>")
+    rec = server._apod_parse_post(post)            # no <p><strong> structure -> fallback
+    assert rec["explanation"].endswith(must_keep) and "More" not in rec["explanation"]
+
+
+def test_html_text_inline_vs_block():
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup('<p><a>NASA</a>‘s <a>universe</a>-calibrating <b>stars</b>.</p>'
+                         '<p>Next</p>one<br/>two', "html.parser")
+    assert server._html_text(soup) == "NASA‘s universe-calibrating stars. Next one two"
+
+
 async def test_apod_old_503_falls_to_new_source_and_caches(monkeypatch):
     d = date(2026, 12, 7)
     fake, calls = _nasa(new=lambda p: httpx.Response(200, json=[_wp_post(d)]))

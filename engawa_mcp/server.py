@@ -108,7 +108,7 @@ async def web_read(url: str, offset: int = 0, length: int = 3000) -> dict:
         if before:
             out["read_before"] = before
         if offset == 0 and page["ok"]:   # a read from the start counts once; paging does not
-            reads.record_article(st, url, page.get("final_url", ""), page["title"])
+            await reads.arecord_article(st, url, page.get("final_url", ""), page["title"])
     return out
 
 
@@ -392,16 +392,24 @@ _APOD_MONTHS = ("january", "february", "march", "april", "may", "june", "july",
                 "august", "september", "october", "november", "december")
 _APOD_SLUG_RE = re.compile(r"^apod-(\d{4})-([a-z]+)-(\d{1,2})-")
 _APOD_TITLE_PREFIX_RE = re.compile(r"^APOD:\s*\d{4}\s+[A-Za-z]+\s+\d{1,2}\s*[–—:-]\s*")
-# Where the explanation ends on the page: the "Tomorrow's Picture:" (or
-# "Tomorrow:") teaser, the "Date <Month> <d>, <yyyy>" line that precedes the
-# credits, or the credit / editor footers (live 2026-12-08: "…Andromeda. Tomorrow’s Picture:
-# Roman Sees Date December 7, 2026", "…supernovas . Tomorrow: Gaia planets",
-# "…crews. Date March 14, 2015 Credit …").
-_APOD_EXPL_STOP_RE = re.compile(
-    r"\s*(?:Tomorrow(?:[’']s\s+picture)?\s*:|Date:?\s+(?:" + "|".join(
-        ("January", "February", "March", "April", "May", "June", "July", "August",
-         "September", "October", "November", "December"))
-    + r")\s+\d{1,2},\s+\d{4}|Credit\s*&\s*Copyright|Authors\s*&\s*editors)", re.I)
+# Where the explanation is: cut by page structure, not by phrases. On
+# science.nasa.gov it sits in <p class="…media-detail-hero__description">,
+# opening with <strong>Explanation:</strong> and closing, inside the same
+# <p>, with a <strong>Tomorrow:</strong> (or "Tomorrow’s Picture:") teaser;
+# the date line and credits are separate paragraphs. So: take the <p> that
+# holds the Explanation <strong>, stop at the next <strong> starting with
+# "Tomorrow". An earlier case-insensitive phrase regex cut real prose ("…an
+# update December 7, 2026", "…before dawn tomorrow: Venus", "Data credit &
+# copyright"). Only when that structure is missing does a plain-text fallback
+# run, and its stop phrases are case-sensitive and must start a word.
+_APOD_EXPL_TEXT_STOP_RE = re.compile(
+    r"(?<![\w’'])(?:Tomorrow[’']s Picture:|Tomorrow:|Follow APOD:|Credit & Copyright|"
+    r"Authors & editors|Date:? (?:" + "|".join(m.title() for m in _APOD_MONTHS)
+    + r") \d{1,2}, \d{4}\b)")
+_APOD_EXPL_IN_P_STOP_RE = re.compile(r"(?<![\w’'])Follow APOD:")
+_BLOCK_TAGS = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6",
+               "figure", "figcaption", "section", "article", "blockquote", "table", "tr",
+               "td", "th", "header", "footer"}
 _APOD_FIELDS = ("title", "date", "explanation", "url", "hdurl", "media_type",
                 "page_url", "source")
 _APOD_KEEP_DAYS = 30
@@ -409,11 +417,64 @@ _APOD_MAX_ITEMS = 60
 _APOD_EXPL_MAX = 1200
 
 
-def _tidy(text: str) -> str:
-    """Undo the spaces get_text(separator=" ") leaves around inline tags:
-    "Shower , a shower" -> "Shower, a shower", "( see )" -> "(see)"."""
-    text = re.sub(r"\s+([,.;:!?)\]])", r"\1", text)
-    return re.sub(r"([(\[])\s+", r"\1", text)
+def _html_text(node) -> str:
+    """Node -> plain text with no space added at inline-tag boundaries (a, b,
+    em…); only block tags and <br> break words. get_text(" ") puts a space at
+    every tag edge: "NASA ‘s", "universe -calibrating", "supernovas ."."""
+    from bs4 import NavigableString, Tag
+    out: list[str] = []
+
+    def walk(n):
+        for c in n.children:
+            if isinstance(c, NavigableString):
+                if type(c).__name__ in ("Comment", "Doctype", "Declaration",
+                                        "ProcessingInstruction"):
+                    continue
+                out.append(str(c))
+            elif isinstance(c, Tag):
+                if c.name in ("script", "style"):
+                    continue
+                block = c.name in _BLOCK_TAGS
+                if block:
+                    out.append(" ")
+                walk(c)
+                if block:
+                    out.append(" ")
+    walk(node)
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
+def _apod_explanation(soup) -> str:
+    """The explanation text (untrimmed): page structure first, plain-text
+    fallback when the structure isn't there."""
+    from bs4 import NavigableString, Tag
+    for strong in soup.find_all("strong"):
+        if not strong.get_text("").strip().startswith("Explanation"):
+            continue
+        if strong.find_parent("p") is None:
+            continue
+        parts: list[str] = []
+        node = strong.next_sibling
+        while node is not None:
+            if (isinstance(node, Tag) and node.name == "strong"
+                    and node.get_text("").strip().startswith("Tomorrow")):
+                break
+            if isinstance(node, NavigableString):
+                parts.append(str(node))
+            elif isinstance(node, Tag):
+                parts.append(" " if node.name in _BLOCK_TAGS else "")
+                parts.append(_html_text(node))
+            node = node.next_sibling
+        text = re.sub(r"\s+", " ", "".join(parts)).strip()
+        m = _APOD_EXPL_IN_P_STOP_RE.search(text)
+        return (text[:m.start()] if m else text).strip()
+    text = _html_text(soup)
+    i = text.find("Explanation:")
+    if i < 0:
+        return ""
+    expl = text[i + len("Explanation:"):]
+    m = _APOD_EXPL_TEXT_STOP_RE.search(expl)
+    return (expl[:m.start()] if m else expl).strip()
 
 
 def _apod_store() -> CappedStore:
@@ -508,13 +569,7 @@ def _apod_parse_post(post: dict) -> dict | None:
     url = next((i["src"] for i in soup.find_all("img", src=True) if "/cds/apod/" in i["src"]), "")
     video = next((f.get("src") for f in soup.find_all(["iframe", "video", "source"])
                   if f.get("src")), "")
-    text = _tidy(re.sub(r"\s+", " ", soup.get_text(" ", strip=True)))
-    i = text.find("Explanation:")
-    expl = text[i + len("Explanation:"):] if i >= 0 else ""
-    m = _APOD_EXPL_STOP_RE.search(expl)
-    if m and m.start() > 0:
-        expl = expl[:m.start()]
-    expl = expl.strip()
+    expl = _apod_explanation(soup)
     media_type = "image" if url else ("video" if video else "")
     if not title or not expl or not media_type:
         return None
@@ -586,10 +641,10 @@ def _apod_view(rec: dict, note: str = "", **extra) -> dict:
     return out
 
 
-def _apod_seen(out: dict) -> dict:
+async def _apod_seen(out: dict) -> dict:
     """A picture was shown: remember it (kind=apod). Returns out unchanged."""
     if out.get("ok") and out.get("date"):
-        reads.put(reads.store(), "apod:" + str(out["date"]), {
+        await reads.aput(reads.store(), "apod:" + str(out["date"]), {
             "kind": "apod", "date": str(out["date"]),
             "title": str(out.get("title") or "")[:200],
             "page_url": str(out.get("page_url") or "")})
@@ -637,7 +692,7 @@ async def apod(date: str = "") -> dict:
     if day is not None:
         cached = cache.get(day.isoformat())
         if cached:
-            return _apod_seen(_apod_view(cached))
+            return await _apod_seen(_apod_view(cached))
 
     rec, err_old = await _apod_old(day.isoformat() if day else "")
     err_new, not_found = "", False
@@ -645,11 +700,12 @@ async def apod(date: str = "") -> dict:
         rec, err_new, not_found = await _apod_new(day)
     if rec is not None:
         if rec.get("date"):  # no date from the classic endpoint = don't cache (no key)
-            cache.put(rec["date"], {k: rec.get(k, "") for k in _APOD_FIELDS})
+            await asyncio.to_thread(cache.put, rec["date"],
+                                    {k: rec.get(k, "") for k in _APOD_FIELDS})
         note = ("using DEMO_KEY (≈50 req/day); free personal keys at api.nasa.gov"
                 if rec.get("source") == "api.nasa.gov" and config.NASA_API_KEY == "DEMO_KEY"
                 else "")
-        return _apod_seen(_apod_view(rec, note=note))
+        return await _apod_seen(_apod_view(rec, note=note))
 
     reasons = f"api.nasa.gov: {err_old}; science.nasa.gov: {err_new}"
     if not_found:  # the site is fine, it just has no such day — don't substitute
@@ -658,7 +714,7 @@ async def apod(date: str = "") -> dict:
                              "newest" if day else ""))
     latest = max(cache.items(), key=lambda kv: kv[0], default=None)
     if latest is not None:
-        return _apod_seen(_apod_view(
+        return await _apod_seen(_apod_view(
             latest[1], stale=True,
             note=f"NASA is unreachable right now ({reasons}); this is the newest "
                  f"cached picture, from {latest[0]}"))
@@ -704,8 +760,9 @@ def _cma_image_url(art: dict) -> str:
 def _art_about(art: dict) -> str:
     """The museum's did_you_know + description, HTML stripped, at most 600
     characters (a cut is marked with …)."""
-    parts = [net.strip_html(art.get(k) or "", 100000) for k in ("did_you_know", "description")]
-    text = _tidy(" ".join(x for x in parts if x))
+    parts = [_html_text(BeautifulSoup(art.get(k) or "", "html.parser"))
+             for k in ("did_you_know", "description")]
+    text = " ".join(x for x in parts if x)
     if len(text) > _ART_ABOUT_MAX:
         text = text[:_ART_ABOUT_MAX - 1].rstrip() + "…"
     return text
@@ -717,10 +774,10 @@ def _art_key(art: dict) -> str:
     return str(aid) if aid not in (None, "") else str(art.get("url") or "")
 
 
-def _art_seen(art: dict) -> None:
+async def _art_seen(art: dict) -> None:
     key = _art_key(art)
     if key:
-        reads.put(reads.store(), "art:" + key, {
+        await reads.aput(reads.store(), "art:" + key, {
             "kind": "art", "id": art.get("id") if art.get("id") is not None else "",
             "title": str(art.get("title") or "")[:200], "page_url": str(art.get("url") or ""),
             "date": reads.today().isoformat()})
@@ -761,7 +818,7 @@ async def daily_art(keyword: str = "") -> dict:
     base = list(_CMA_FILTERS)
     if keyword:
         st = reads.store()
-        seen = {_art_key(v) for v in reads.recent_of_kind(st, "art", _ART_SEEN_DAYS)}
+        seen = reads.recent_keys(st, "art:", _ART_SEEN_DAYS)
         first: list[dict] = []
         pick = None
         checked = 0
@@ -791,7 +848,7 @@ async def daily_art(keyword: str = "") -> dict:
         all_seen = pick is None
         if all_seen:
             pick = first[today.toordinal() % len(first)]
-        _art_seen(pick)
+        await _art_seen(pick)
         out = _art_view(pick)
         if all_seen:
             out["note"] = (f"all {checked} artworks with images in the top results for "
@@ -825,7 +882,7 @@ async def daily_art(keyword: str = "") -> dict:
         arts += list(wrap.get("data") or [])[:short]
     for a in arts:
         if _cma_image_url(a):
-            _art_seen(a)
+            await _art_seen(a)
             return _art_view(a)
     return _err(f"none of the {len(arts)} artworks from today's index {seq} "
                 f"has an image (total={total})")
@@ -991,8 +1048,7 @@ async def daily_poem() -> dict:
         {ok, sentence, title, dynasty, author, full, note}
     """
     st = reads.store()
-    seen = {str(v.get("sentence", "")).strip()
-            for v in reads.recent_of_kind(st, "poem", _POEM_DEDUP_DAYS)}
+    seen = reads.recent_keys(st, "poem:", _POEM_DEDUP_DAYS)
     async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         body, perr = await _poem_fetch(client)
         if body is None:
@@ -1019,7 +1075,7 @@ async def daily_poem() -> dict:
     }
     sentence = _poem_sentence(body)
     if sentence:
-        reads.put(st, "poem:" + sentence, {
+        await reads.aput(st, "poem:" + sentence, {
             "kind": "poem", "sentence": sentence, "author": str(out["author"])[:100],
             "title": str(out["title"])[:200], "date": reads.today().isoformat()})
     return out

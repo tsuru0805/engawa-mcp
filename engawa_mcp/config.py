@@ -43,8 +43,13 @@ NEWS_LANG = (_NEWS_LANG_RAW
 # daily_poem and daily_art skip what was already seen. On by default; set
 # ENGAWA_REMEMBER_READS=0 (or false/no/off) to keep nothing — then nothing is
 # written and nothing is marked.
-REMEMBER_READS = os.getenv("ENGAWA_REMEMBER_READS", "1").strip().lower() not in (
-    "0", "false", "no", "off")
+def remember_reads_from_env(raw: str | None) -> bool:
+    """ENGAWA_REMEMBER_READS -> on/off. Unset or empty = on; 0/false/no/off
+    (any case, surrounding spaces ignored) = off; anything else = on."""
+    return (raw or "").strip().lower() not in ("0", "false", "no", "off")
+
+
+REMEMBER_READS = remember_reads_from_env(os.getenv("ENGAWA_REMEMBER_READS"))
 
 
 def _default_cache_dir() -> Path:
