@@ -149,16 +149,20 @@ async def test_daily_art_unreachable(monkeypatch):
 
 
 async def test_apod_success_mapping(monkeypatch):
-    async def fake_get_json(url, params=None, headers=None, timeout=15.0):
+    import httpx
+
+    async def fake_http(url, params, timeout):
         assert params["api_key"]
-        return {"title": "T", "date": "2026-08-20", "explanation": "x" * 2000,
-                "url": "https://img.example/a.jpg", "hdurl": "https://img.example/hd.jpg",
-                "media_type": "image"}, ""
-    monkeypatch.setattr(net, "get_json", fake_get_json)
+        return httpx.Response(200, json={
+            "title": "T", "date": "2026-08-20", "explanation": "x" * 2000,
+            "url": "https://img.example/a.jpg", "hdurl": "https://img.example/hd.jpg",
+            "media_type": "image"})
+    monkeypatch.setattr(server, "_apod_http", fake_http)
     out = await server.apod()
     assert out["ok"] is True and out["title"] == "T"
     assert len(out["explanation"]) == 1200          # trimmed for receipt size
     assert out["hdurl"].startswith("https://")
+    assert out["source"] == "api.nasa.gov"
 
 
 async def test_daily_art_success_mapping(monkeypatch):
@@ -182,22 +186,22 @@ async def test_daily_art_success_mapping(monkeypatch):
 
 
 async def test_daily_art_params_and_empty(monkeypatch):
-    seen = {}
+    calls = []
 
     async def fake_get_json(url, params=None, headers=None, timeout=15.0):
-        seen["url"], seen["params"] = url, params
-        return {"data": []}, ""
+        calls.append((url, dict(params)))
+        return {"info": {"total": 41905}, "data": []}, ""
 
     monkeypatch.setattr(net, "get_json", fake_get_json)
     out = await server.daily_art()
-    p = dict(seen["params"])
-    assert seen["url"].startswith("https://openaccess-api.clevelandart.org/")
-    assert p["cc0"] == "1" and p["has_image"] == "1" and p["limit"] == "10"
-    assert "q" not in p and int(p["skip"]) % 10 == 0 and 0 <= int(p["skip"]) <= 890
-    assert out["ok"] is False and "no open-access artworks" in out["note"]
+    url, p = calls[-1]
+    assert url.startswith("https://openaccess-api.clevelandart.org/")
+    assert p["cc0"] == "1" and p["has_image"] == "1" and p["limit"] == "5"
+    assert "q" not in p and 0 <= int(p["skip"]) < 41905
+    assert out["ok"] is False and "image" in out["note"]
     out = await server.daily_art("moon")
-    p = dict(seen["params"])
-    assert p.get("q") == "moon" and "skip" not in p
+    url, p = calls[-1]
+    assert p.get("q") == "moon" and "skip" not in p and p["limit"] == "10"
     assert out["ok"] is False and "moon" in out["note"]
 
 
@@ -335,3 +339,111 @@ async def test_fifteen_tools_registered():
 def test_check_cli_ok():
     from engawa_mcp.__main__ import _check
     assert _check() == 0
+
+
+# ── web_read: error pages, paging cache, browser concurrency ───────────
+
+async def test_web_read_error_page_is_not_ok_and_not_cached(monkeypatch):
+    import httpx
+
+    from engawa_mcp import fetching
+
+    hits = []
+
+    def handler(request):
+        hits.append(1)
+        return httpx.Response(404, headers={"content-type": "text/html"},
+                              text="<html><title>Not found</title><p>" + "gone " * 200 + "</p>")
+
+    async def error_render(url):
+        return ("<html><title>Not found</title><body><p>" + "gone " * 200 + "</p></body></html>",
+                "", 404)
+
+    fetching._page_cache.clear()
+    monkeypatch.setattr(fetching, "_TRANSPORT_FOR_TESTS", httpx.MockTransport(handler))
+    monkeypatch.setattr(fetching, "_fetch_dynamic", error_render)
+    out = await server.web_read("http://93.184.216.34/missing")
+    assert out["ok"] is False and "HTTP 404" in out["note"]
+    await server.web_read("http://93.184.216.34/missing")
+    assert len(hits) == 2                                  # failures are not cached
+
+
+async def test_web_read_pages_from_cache(monkeypatch):
+    import httpx
+
+    from engawa_mcp import fetching
+
+    hits = []
+    html = ("<html><head><title>Long</title></head><body><article>"
+            + "".join(f"<p>paragraph number {i} of the long read.</p>" for i in range(300))
+            + "</article></body></html>")
+
+    def handler(request):
+        hits.append(1)
+        return httpx.Response(200, headers={"content-type": "text/html"}, text=html)
+
+    fetching._page_cache.clear()
+    monkeypatch.setattr(fetching, "_TRANSPORT_FOR_TESTS", httpx.MockTransport(handler))
+    p1 = await server.web_read("http://93.184.216.34/long", length=1000)
+    p2 = await server.web_read("http://93.184.216.34/long", offset=1000, length=1000)
+    assert p1["ok"] and p2["ok"] and p1["content"] != p2["content"]
+    assert p1["total_length"] == p2["total_length"] > 2000
+    assert len(hits) == 1                                  # paging did not re-fetch
+    fetching._page_cache.clear()
+
+
+async def test_refused_fetch_does_not_open_a_browser(monkeypatch):
+    """guarded_get refusing outright (here: redirect to a private address)
+    is deterministic — the browser's navigation would be refused the same
+    way, so no Chromium is launched."""
+    import httpx
+
+    from engawa_mcp import fetching
+
+    def handler(request):
+        return httpx.Response(302, headers={"location": "http://10.0.0.1/"})
+
+    async def boom(url):
+        raise AssertionError("browser lane must not run")
+
+    fetching._page_cache.clear()
+    monkeypatch.setattr(fetching, "_TRANSPORT_FOR_TESTS", httpx.MockTransport(handler))
+    monkeypatch.setattr(fetching, "_fetch_dynamic", boom)
+    out = await server.web_read("http://93.184.216.34/hop")
+    assert out["ok"] is False and "redirect" in out["note"]
+
+
+async def test_browser_renders_capped_at_two(monkeypatch):
+    """Static fetches run freely; at most DYNAMIC_CONCURRENCY Chromiums."""
+    import asyncio
+    import sys
+    import types
+
+    from engawa_mcp import fetching
+
+    state = {"now": 0, "max": 0}
+
+    class _P:
+        class chromium:  # noqa: N801
+            @staticmethod
+            async def launch(**kw):
+                raise RuntimeError("fake")
+
+    class _Ctx:
+        async def __aenter__(self):
+            state["now"] += 1
+            state["max"] = max(state["max"], state["now"])
+            await asyncio.sleep(0.05)
+            return _P
+
+        async def __aexit__(self, *a):
+            state["now"] -= 1
+
+    fake_mod = types.ModuleType("playwright.async_api")
+    fake_mod.async_playwright = lambda: _Ctx()
+    monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", fake_mod)
+    outs = await asyncio.gather(*(fetching._fetch_dynamic(f"https://e.example/{i}")
+                                  for i in range(5)))
+    assert state["max"] == fetching.DYNAMIC_CONCURRENCY == 2
+    assert all(o[0] == "" and "dynamic render failed" in o[1] for o in outs)

@@ -45,9 +45,10 @@ def main(argv: list[str] | None = None) -> int:
         return _check()
 
     # httpx logs every request URL at INFO; in stdio mode the host captures
-    # stderr to disk, so that would write a browsing trail — off-message for a
-    # tool whose whole point is "no history". Quiet it at run time only, never
-    # at import (a library shouldn't reconfigure someone else's logging).
+    # stderr to disk, so that would write a second, uncapped browsing trail
+    # outside the one place engawa keeps what was read (reads.json, which the
+    # user can turn off). Quiet it at run time only, never at import (a
+    # library shouldn't reconfigure someone else's logging).
     import logging
     logging.getLogger("httpx").setLevel(logging.WARNING)
 

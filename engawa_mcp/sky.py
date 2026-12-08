@@ -34,11 +34,25 @@ def _fmt_local(edate, ref_day: date_cls | None = None) -> str:
     return out
 
 
-def compute(day: date_cls) -> dict:
-    """Pure computation — tests hit this directly. `day` is a local date."""
+def tz_label(tz) -> str:
+    """'UTC+09:00' style label for a fixed-offset timezone."""
+    off = datetime.now(tz).utcoffset()
+    minutes = int(off.total_seconds() // 60) if off is not None else 0
+    sign = "+" if minutes >= 0 else "-"
+    return f"UTC{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+
+
+def compute(day: date_cls, lat: float | None = None, lon: float | None = None) -> dict:
+    """Pure computation — tests hit this directly. `day` is a local date.
+    lat/lon default to ENGAWA_LAT / ENGAWA_LON. Clock times are always in the
+    server's timezone (ENGAWA_TZ_OFFSET or the system zone), whatever the
+    coordinates — the receipt says which zone that is."""
     tz = config.local_tz()
+    default = lat is None or lon is None
+    lat = config.LAT if default else float(lat)
+    lon = config.LON if default else float(lon)
     obs = ephem.Observer()
-    obs.lat, obs.lon = str(config.LAT), str(config.LON)
+    obs.lat, obs.lon = str(lat), str(lon)
 
     # Moon phase anchored at local noon (a representative instant for the day).
     noon_local = datetime(day.year, day.month, day.day, 12, 0, tzinfo=tz)
@@ -61,6 +75,8 @@ def compute(day: date_cls) -> dict:
 
     out = {
         "date": day.isoformat(),
+        "location": f"{lat:.4f},{lon:.4f}" + (" (default)" if default else ""),
+        "timezone": tz_label(tz),
         "moon_phase": _phase_name(age),
         "moon_illumination": f"{illum}%",
         "moonrise": _try(obs.next_rising, ephem.Moon()),

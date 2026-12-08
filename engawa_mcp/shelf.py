@@ -37,17 +37,19 @@ log = logging.getLogger("engawa.shelf")
 TAGS = ("science", "ocean", "longform", "architecture", "wonder", "hobby")
 
 # All entries verified 2026-08-19/20: fetched with this package's UA, parsed
-# as a valid feed, latest entry reasonably fresh. `picked_by` ships empty —
+# as a valid feed, latest entry reasonably fresh. Re-checked 2026-12-08: every
+# address that answered with a redirect (308/301/302) now points at the final
+# feed URL directly, verified 200 + a valid feed. `picked_by` ships empty —
 # it is a free-form provenance field for your own household to fill.
 BUILTIN: dict[str, dict] = {
     # science — trivia and wonder, not paper-grinding
-    "nautilus": {"title": "Nautilus", "url": "https://nautil.us/feed/",
+    "nautilus": {"title": "Nautilus", "url": "https://nautil.us/feed",
                  "tags": ["science", "longform"], "picked_by": "",
                  "note": "science longform that reads like stories"},
     "sciencealert": {"title": "ScienceAlert", "url": "https://www.sciencealert.com/feed",
                      "tags": ["science"], "picked_by": "",
                      "note": "short science news, high trivia density"},
-    "livescience": {"title": "Live Science", "url": "https://www.livescience.com/feeds/all",
+    "livescience": {"title": "Live Science", "url": "https://www.livescience.com/feeds.xml",
                     "tags": ["science"], "picked_by": "",
                     "note": "quick reads on animals, space, and the human body"},
     "smithsonian-science": {"title": "Smithsonian Magazine · Science",
@@ -70,10 +72,10 @@ BUILTIN: dict[str, dict] = {
     "open-culture": {"title": "Open Culture", "url": "https://www.openculture.com/feed",
                      "tags": ["wonder", "longform"], "picked_by": "",
                      "note": "free courses, old films, lost recordings"},
-    "amusing-planet": {"title": "Amusing Planet", "url": "https://www.amusingplanet.com/feeds/posts/default",
+    "amusing-planet": {"title": "Amusing Planet", "url": "https://feeds.feedburner.com/amusingplanet",
                        "tags": ["wonder"], "picked_by": "",
                        "note": "remarkable places and objects around the world"},
-    "quanta": {"title": "Quanta Magazine", "url": "https://api.quantamagazine.org/feed/",
+    "quanta": {"title": "Quanta Magazine", "url": "https://www.quantamagazine.org/feed/",
                "tags": ["science", "longform"], "picked_by": "",
                "note": "frontier math/physics/biology longform — demanding but rewarding"},
     # ocean
@@ -83,7 +85,7 @@ BUILTIN: dict[str, dict] = {
     "mbari": {"title": "MBARI", "url": "https://www.mbari.org/feed/",
               "tags": ["ocean", "science"], "picked_by": "",
               "note": "Monterey Bay Aquarium Research Institute — deep-sea news firsthand"},
-    "biographic": {"title": "bioGraphic", "url": "https://www.biographic.com/feed/",
+    "biographic": {"title": "bioGraphic", "url": "https://biographic.com/feed/",
                    "tags": ["ocean", "longform", "wonder"], "picked_by": "",
                    "note": "nature storytelling from the California Academy of Sciences, superb photography"},
     "schmidt-ocean": {"title": "Schmidt Ocean Institute", "url": "https://schmidtocean.org/feed/",
@@ -113,7 +115,7 @@ BUILTIN: dict[str, dict] = {
     "99pi": {"title": "99% Invisible", "url": "https://99percentinvisible.org/feed/",
              "tags": ["architecture", "wonder"], "picked_by": "",
              "note": "the unnoticed design behind everyday things"},
-    "archdaily": {"title": "ArchDaily", "url": "https://www.archdaily.com/feed",
+    "archdaily": {"title": "ArchDaily", "url": "https://feeds.feedburner.com/Archdaily",
                   "tags": ["architecture"], "picked_by": "",
                   "note": "daily architecture projects, image-heavy"},
     "dezeen": {"title": "Dezeen", "url": "https://www.dezeen.com/feed/",
@@ -131,7 +133,7 @@ SUGGEST: dict[str, dict] = {
                             "tags": ["science"], "note": "the venerable generalist — covers everything, clearly"},
     "nature-news": {"title": "Nature · News", "url": "https://www.nature.com/nature.rss",
                     "tags": ["science"], "note": "Nature's news face: frontier without the paper-grinding"},
-    "new-scientist": {"title": "New Scientist", "url": "https://www.newscientist.com/feed/home/",
+    "new-scientist": {"title": "New Scientist", "url": "https://www.newscientist.com/feed/",
                       "tags": ["science"], "note": "fast, idea-dense UK science weekly"},
     "ars-technica-science": {"title": "Ars Technica · Science",
                              "url": "https://arstechnica.com/science/feed/",
@@ -148,7 +150,7 @@ SUGGEST: dict[str, dict] = {
     "mongabay": {"title": "Mongabay", "url": "https://news.mongabay.com/feed/",
                  "tags": ["ocean", "science"], "note": "conservation news (rainforests and wildlife too, not just sea)"},
     # longform
-    "psyche": {"title": "Psyche", "url": "https://psyche.co/feed",
+    "psyche": {"title": "Psyche", "url": "https://psyche.co/feed.rss",
                "tags": ["longform"], "note": "Aeon's sister magazine, on the mind and how to live"},
     "paris-review": {"title": "The Paris Review · Daily", "url": "https://www.theparisreview.org/blog/feed/",
                      "tags": ["longform"], "note": "the Paris Review's daily — literature and marginalia"},
@@ -162,7 +164,7 @@ SUGGEST: dict[str, dict] = {
     "designboom-arch": {"title": "designboom · architecture",
                         "url": "https://www.designboom.com/architecture/feed/",
                         "tags": ["architecture"], "note": "a few new buildings every day, short and quick"},
-    "curbed": {"title": "Curbed", "url": "https://www.curbed.com/rss/index.xml",
+    "curbed": {"title": "Curbed", "url": "https://www.curbed.com/feeds/full-content.rss",
                "tags": ["architecture", "wonder"], "note": "New York's city-and-living observer"},
     # wonder
 }
